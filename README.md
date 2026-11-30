@@ -1,2 +1,122 @@
 # greylit-toolkit
-Grey literature extraction and analysis tools for social science of science
+
+Extract citation/reference data from **grey literature** — think-tank
+reports, NGO publications, government and IGO policy documents — that lack a
+machine-readable bibliography, and fold the result into a generalized
+literature-mapping pipeline alongside indexed sources like PubMed and
+Dimensions.
+
+Built out of a real research need: citation extraction is routinely the most
+labor-intensive part of mapping a literature across a nascent policy area,
+because the documents that matter most for understanding a fast-moving
+debate (think-tank reports, government notices, NGO analyses) are exactly
+the ones with no structured reference export. This package generalizes a
+method validated by hand across dozens of real documents (see
+[`docs/METHOD.md`](docs/METHOD.md)) into something scriptable and reusable.
+
+## What's in here
+
+- **`greylit.extract`** — fetch a document (HTML or PDF, local or remote),
+  detect which of six citation-structure regimes it uses, and extract a
+  complete, structured citation list via an LLM — using a specific prompt
+  framing that reliably avoids the truncation ("here are 3 representative
+  examples...") that a naive "quote me the references" request triggers.
+- **`.claude/skills/extract-citations`** — the same method, packaged as a
+  Claude Code skill, for researchers who want extraction done conversationally
+  inside a Claude Code session (driving its own WebFetch tool) rather than as
+  a standalone script.
+- **`greylit.ingest`** — adapters that bring PubMed exports, Dimensions
+  exports, and this package's own extraction output into one shared schema.
+- **`greylit.entities`** — fuzzy entity resolution for author/organization
+  name variants, producing resolved `people`/`orgs` roll-ups.
+- **`greylit.network`** — citation and cocitation graph construction
+  (networkx), with GraphML export for Gephi/Cytoscape.
+- **`greylit.cli`** — a `greylit` command for extraction and corpus merging
+  without writing any code.
+
+See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the module layout and
+the reasoning behind a few of the design choices.
+
+## Install
+
+```bash
+pip install -e .
+export ANTHROPIC_API_KEY=sk-ant-...   # only needed for greylit.extract (the LLM-calling module)
+```
+
+## Quickstart: extract citations from one document
+
+```bash
+greylit extract "https://example.org/report.pdf" \
+  --title "Example Policy Report" \
+  --source-type "Think Tank-NGO" \
+  --out report_citations.xlsx
+```
+
+Or from Python:
+
+```python
+from greylit.extract import extract_citations
+
+result = extract_citations(
+    "https://example.org/report.pdf",
+    doc_title="Example Policy Report",
+    source_type="Think Tank-NGO",
+)
+print(result.log_entry.status, result.log_entry.citation_regime)
+for c in result.citations:
+    print(c.cited_authors, c.cited_year, c.cited_title)
+```
+
+## Batch extraction from a tracker
+
+If you keep a literature tracker as a CSV (one row per document, with at
+least `title` and `url` columns):
+
+```bash
+greylit extract-batch tracker.csv --out all_citations.xlsx
+```
+
+A document that fails (blocked, scanned PDF, network error) doesn't stop the
+batch — it's logged with a status and a note, and extraction continues with
+the next document.
+
+## Merging into a corpus
+
+```bash
+greylit merge \
+  --pubmed pubmed_export.csv \
+  --dimensions dimensions_export.xlsx \
+  --greylit all_citations.xlsx \
+  --out corpus.xlsx \
+  --graph cocitation.graphml
+```
+
+This produces one workbook with resolved `publications`, `people`, `orgs`,
+and `citations` sheets, plus (optionally) a cocitation GraphML file you can
+open in Gephi.
+
+## Using this inside Claude Code instead
+
+If you're already working in a Claude Code session, you don't need the
+Python package or an API key at all — copy `.claude/skills/extract-citations`
+into your own project's `.claude/skills/` directory (or point Claude Code at
+this repo) and ask it to extract citations from a document or a tracker of
+documents. It drives Claude Code's own WebFetch tool using the same method
+and the same output schema, so results from either path merge cleanly.
+
+## A note on scope and confidence
+
+This is a research tool, not a bibliometrics product: the entity resolution
+is a fast fuzzy-match first pass (see `docs/ARCHITECTURE.md`), and LLM-driven
+extraction — however carefully prompted — can still miss or misread an entry,
+especially from low-structure sources (inline-link-only citations carry only
+a URL and anchor text, not full metadata). Every extraction is logged with a
+`confidence` level and a citation regime, specifically so you can triage
+which entries deserve a manual check before you rely on them. Treat this as
+a tool that gets you most of the way there fast, not as a substitute for
+spot-checking a sample before publication.
+
+## License
+
+MIT — see [`LICENSE`](LICENSE).

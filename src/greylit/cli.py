@@ -1,0 +1,161 @@
+"""Command-line interface for greylit-toolkit.
+
+    greylit extract URL --title "Report Title" --out out.xlsx
+    greylit extract-batch tracker.csv --out out.xlsx
+    greylit merge --pubmed pubmed.csv --dimensions dimensions.xlsx \\
+        --greylit out.xlsx --out corpus.xlsx --graph citations.graphml
+
+Run `greylit COMMAND --help` for details on any command.
+"""
+
+from __future__ import annotations
+
+import sys
+
+import click
+import pandas as pd
+
+from greylit.entities import build_organizations, build_people
+from greylit.export import write_corpus_workbook, write_extraction_workbook
+from greylit.extract import extract_citations
+from greylit.ingest import (
+    load_dimensions_export,
+    load_extraction_workbook,
+    load_pubmed_export,
+)
+from greylit.models import Citation, ExtractionLogEntry, Publication
+from greylit.network import build_cocitation_graph, export_graphml, most_cited
+
+
+@click.group()
+def main() -> None:
+    """greylit-toolkit: citation extraction and literature-mapping pipeline."""
+
+
+@main.command()
+@click.argument("url")
+@click.option("--title", required=True, help="Document title, for the log/citation rows.")
+@click.option("--doc-kind", default="report", help='e.g. "report", "working paper", "policy brief".')
+@click.option("--source-type", default=None)
+@click.option("--publisher", default=None)
+@click.option("--model", default="claude-sonnet-4-5-20250929", show_default=True)
+@click.option("--out", "out_path", required=True, type=click.Path(), help="Output .xlsx path.")
+def extract(url: str, title: str, doc_kind: str, source_type: str | None, publisher: str | None, model: str, out_path: str) -> None:
+    """Extract citations from a single document URL."""
+    click.echo(f"Fetching and extracting: {url}")
+    result = extract_citations(
+        url, doc_title=title, doc_kind=doc_kind, source_type=source_type, publisher=publisher, model=model
+    )
+    write_extraction_workbook(out_path, [result.log_entry], result.citations)
+    click.echo(
+        f"Status: {result.log_entry.status.value} | regime: {result.log_entry.citation_regime.value} | "
+        f"{len(result.citations)} citations -> {out_path}"
+    )
+
+
+@main.command("extract-batch")
+@click.argument("tracker_csv", type=click.Path(exists=True))
+@click.option("--url-col", default="url", show_default=True)
+@click.option("--title-col", default="title", show_default=True)
+@click.option("--source-type-col", default=None)
+@click.option("--publisher-col", default=None)
+@click.option("--model", default="claude-sonnet-4-5-20250929", show_default=True)
+@click.option("--out", "out_path", required=True, type=click.Path(), help="Output .xlsx path.")
+def extract_batch(
+    tracker_csv: str,
+    url_col: str,
+    title_col: str,
+    source_type_col: str | None,
+    publisher_col: str | None,
+    model: str,
+    out_path: str,
+) -> None:
+    """Extract citations for every row of a CSV tracker (one URL per row).
+
+    A failed document does not stop the batch — its log entry records the
+    failure and the batch continues, so one bad URL doesn't cost you the
+    rest of an overnight run.
+    """
+    df = pd.read_csv(tracker_csv)
+    all_log_entries: list[ExtractionLogEntry] = []
+    all_citations: list[Citation] = []
+
+    for i, row in df.iterrows():
+        url = row[url_col]
+        title = row[title_col]
+        click.echo(f"[{i + 1}/{len(df)}] {title}")
+        try:
+            result = extract_citations(
+                url,
+                doc_title=title,
+                source_type=row.get(source_type_col) if source_type_col else None,
+                publisher=row.get(publisher_col) if publisher_col else None,
+                model=model,
+            )
+            all_log_entries.append(result.log_entry)
+            all_citations.extend(result.citations)
+        except Exception as exc:  # noqa: BLE001 - batch continues regardless of failure cause
+            click.echo(f"  failed: {exc}", err=True)
+            all_log_entries.append(
+                ExtractionLogEntry(doc_title=title, url_used=url, status="blocked", notes=str(exc))
+            )
+
+    write_extraction_workbook(out_path, all_log_entries, all_citations)
+    click.echo(f"Done: {len(all_citations)} citations across {len(df)} documents -> {out_path}")
+
+
+@main.command()
+@click.option("--pubmed", "pubmed_path", type=click.Path(exists=True), default=None)
+@click.option("--dimensions", "dimensions_path", type=click.Path(exists=True), default=None)
+@click.option("--greylit", "greylit_path", type=click.Path(exists=True), default=None)
+@click.option("--out", "out_path", required=True, type=click.Path(), help="Output corpus .xlsx path.")
+@click.option("--graph", "graph_path", type=click.Path(), default=None, help="Optional cocitation GraphML export.")
+@click.option("--fuzzy-threshold", default=90.0, show_default=True, help="Entity-resolution similarity threshold (0-100).")
+def merge(
+    pubmed_path: str | None,
+    dimensions_path: str | None,
+    greylit_path: str | None,
+    out_path: str,
+    graph_path: str | None,
+    fuzzy_threshold: float,
+) -> None:
+    """Merge PubMed / Dimensions / greylit-extract outputs into one corpus
+    workbook, with entity resolution and (optionally) a cocitation graph."""
+    publications: list[Publication] = []
+    citations: list[Citation] = []
+
+    if pubmed_path:
+        pubs = load_pubmed_export(pubmed_path)
+        publications.extend(pubs)
+        click.echo(f"PubMed: {len(pubs)} publications")
+
+    if dimensions_path:
+        pubs, cits = load_dimensions_export(dimensions_path)
+        publications.extend(pubs)
+        citations.extend(cits)
+        click.echo(f"Dimensions: {len(pubs)} publications, {len(cits)} resolved citations")
+
+    if greylit_path:
+        _, cits = load_extraction_workbook(greylit_path)
+        citations.extend(cits)
+        click.echo(f"greylit-extract: {len(cits)} citations")
+
+    author_strings = [p.authors for p in publications if p.authors]
+    people = build_people(author_strings, threshold=fuzzy_threshold)
+    orgs = build_organizations([], threshold=fuzzy_threshold)  # no generic affiliation field yet; see docs
+
+    write_corpus_workbook(out_path, publications=publications, people=people, orgs=orgs, citations=citations)
+    click.echo(f"Corpus: {len(publications)} publications, {len(people)} resolved people -> {out_path}")
+
+    if graph_path and citations:
+        graph = build_cocitation_graph(citations)
+        export_graphml(graph, graph_path)
+        click.echo(f"Cocitation graph: {graph.number_of_nodes()} nodes, {graph.number_of_edges()} edges -> {graph_path}")
+        top = most_cited(citations, top_n=10)
+        click.echo("Most-cited works:")
+        for title, count in top:
+            click.echo(f"  {count:>3}  {title}")
+
+
+if __name__ == "__main__":
+    sys.exit(main())
