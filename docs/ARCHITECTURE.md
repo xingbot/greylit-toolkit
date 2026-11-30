@@ -32,13 +32,26 @@ src/greylit/
   network/       Citation-graph and cocitation-graph construction
                  (networkx), plus simple "most cited" ranking and GraphML
                  export for Gephi/Cytoscape.
+      citations.py    The networkx-based graph builders, and the shared
+                       `cited_key`/`publication_key` identifier precedence
+                       (DOI > PMID > Dimensions ID > external_id > title).
+      build.py        `build_corpus_tables`: the Parquet/R-facing path.
+                       Resolves a Citation's cited work against the corpus's
+                       own Publications (via the same key precedence, plus
+                       an exact-normalized-title fallback) so an internal
+                       citation collapses onto one graph vertex instead of
+                       duplicating it, then returns two plain DataFrames
+                       (vertices, edges) rather than a networkx graph.
 
   export.py      Writes models back out to .xlsx — either the two-sheet
                  extraction format (extraction_log / grey_lit_citations) or
                  a broader multi-sheet corpus workbook (publications /
-                 people / orgs / citations).
+                 people / orgs / citations) — plus `write_network_tables`,
+                 which writes `build_corpus_tables`'s two DataFrames as
+                 Parquet (+ CSV for small corpora) for the R package below.
 
-  cli.py         `greylit extract`, `greylit extract-batch`, `greylit merge`.
+  cli.py         `greylit extract`, `greylit extract-batch`, `greylit merge`,
+                 `greylit export-network`.
 
 .claude/skills/extract-citations/
   SKILL.md       The Claude-Code-native path: drives WebFetch directly
@@ -47,6 +60,12 @@ src/greylit/
                  extraction done conversationally rather than as a
                  standalone script. Implements the same method as
                  extract/prompts.py and docs/METHOD.md.
+
+r/greylit/       An R package (igraph + data.table) that reads
+                 write_network_tables's Parquet/CSV output and builds
+                 citation/cocitation igraph objects — see
+                 r/greylit/README.md for why this exists instead of a
+                 bibliometrix wrapper.
 ```
 
 ## Design choices worth knowing about
@@ -73,6 +92,24 @@ officials) at all. `greylit.entities` is deliberately a fast, local, good-
 enough first pass — cluster obvious spelling variants, let you review and
 correct merges via `do_not_merge`, and leave registry-based resolution as a
 follow-up step you can bolt on for the subset of entities that need it.
+
+**Why `build_corpus_tables` returns DataFrames, not a networkx graph, and why
+Parquet.** `build_citation_graph`/`build_cocitation_graph` in
+`network/citations.py` already build networkx graphs, but networkx has no R
+equivalent — handing R a graph object would mean round-tripping through
+GraphML or pickling, both of which get slow and large well before "millions
+of references." A flat vertex/edge table pair is both the natural
+`igraph::graph_from_data_frame()` input and a format Python and R can each
+read natively (pandas/pyarrow on one side, `arrow`/`data.table` on the
+other). Parquet specifically, over CSV-always, is the direct answer to the
+two things that make `bibliometrix` struggle on a large purpose-built
+corpus: it's columnar and compressed (an order of magnitude smaller and
+faster to load than CSV at the "millions of edges" scale this is meant to
+reach), and it carries a schema (so e.g. `year` round-trips as an integer,
+not a string to reparse). CSV is still written alongside it for corpora at
+or below `write_network_tables`'s `csv_threshold`, since a small corpus is
+easier to spot-check by eye in a format every tool can open without a
+Parquet reader.
 
 **Why `greylit.ingest` doesn't try to cover every possible source format.**
 PubMed and Dimensions are covered because their export shapes are stable and

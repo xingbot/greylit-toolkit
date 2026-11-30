@@ -30,9 +30,15 @@ method validated by hand across dozens of real documents (see
 - **`greylit.entities`** — fuzzy entity resolution for author/organization
   name variants, producing resolved `people`/`orgs` roll-ups.
 - **`greylit.network`** — citation and cocitation graph construction
-  (networkx), with GraphML export for Gephi/Cytoscape.
+  (networkx), with GraphML export for Gephi/Cytoscape, plus
+  `build_corpus_tables` for the Parquet/CSV vertex-edge export below.
 - **`greylit.cli`** — a `greylit` command for extraction and corpus merging
   without writing any code.
+- **[`r/greylit`](r/greylit)** — an R package that builds `igraph` citation
+  and cocitation networks from this package's Parquet/CSV export, without
+  assuming the corpus came from a single indexed source the way
+  `bibliometrix` does, and without the R-side performance ceiling that
+  brings at real scale. See [`r/greylit/README.md`](r/greylit/README.md).
 
 See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the module layout and
 the reasoning behind a few of the design choices.
@@ -95,6 +101,35 @@ greylit merge \
 This produces one workbook with resolved `publications`, `people`, `orgs`,
 and `citations` sheets, plus (optionally) a cocitation GraphML file you can
 open in Gephi.
+
+## Bibliometric network analysis in R
+
+```bash
+pip install -e ".[parquet]"
+greylit export-network --pubmed pubmed_export.csv --dimensions dimensions_export.xlsx \
+  --greylit all_citations.xlsx --out-dir network/
+```
+
+This resolves citations against the corpus's own publications wherever
+possible (shared DOI/PMID/title) so an internal citation collapses onto one
+graph node instead of duplicating it — `bibliometrix` doesn't do this for a
+non-Dimensions corpus — and writes `network/documents.parquet` +
+`network/citation_edges.parquet` (plus `.csv` copies for small corpora).
+Then, in R:
+
+```r
+# install.packages(c("igraph", "data.table", "arrow"))  # once
+# install.packages("r/greylit", repos = NULL, type = "source")  # from this repo
+library(greylit)
+
+tables <- read_greylit_tables("network/")
+g <- build_citation_graph(tables$edges, tables$vertices)
+cocitation <- build_cocitation_graph(tables$edges, tables$vertices)
+most_cited(tables$edges, tables$vertices, top_n = 25)
+```
+
+See [`r/greylit/README.md`](r/greylit/README.md) for why this is a
+Parquet/`data.table`-based pipeline rather than a `bibliometrix` wrapper.
 
 ## Using this inside Claude Code instead
 

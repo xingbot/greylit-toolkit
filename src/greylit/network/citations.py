@@ -12,13 +12,26 @@ from collections import Counter, defaultdict
 
 import networkx as nx
 
-from greylit.models import Citation
+from greylit.models import Citation, Publication
 
 
-def _cited_key(c: Citation) -> str:
+def cited_key(c: Citation) -> str:
     """A best-effort stable identifier for a cited work: prefer a DOI/URL
     (less ambiguous than title spelling variants), fall back to title."""
     return c.cited_url_doi or c.cited_title or f"<uncited:{c.source_doc_title}:{c.citation_number}>"
+
+
+# Backwards-compatible alias; prefer the public name in new code.
+_cited_key = cited_key
+
+
+def publication_key(p: Publication) -> str:
+    """A best-effort stable identifier for a source-document Publication,
+    using the same precedence as `cited_key` so a Publication and a Citation
+    pointing at the same work resolve to the same graph node (see
+    `greylit.network.build`). Precedence: DOI > PMID > Dimensions ID >
+    caller-supplied external_id > title."""
+    return p.doi or p.pmid or p.dimensions_id or p.external_id or p.title
 
 
 def build_citation_graph(citations: list[Citation]) -> nx.DiGraph:

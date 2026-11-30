@@ -100,6 +100,7 @@ class Publication(BaseModel):
     doi: str | None = None
     pmid: str | None = None
     dimensions_id: str | None = None
+    external_id: str | None = None  # a stable ID from the caller's own dataset (e.g. a tracker row ID)
     url: str | None = None
     notes: str | None = None
     source_system: str | None = None  # "pubmed" | "dimensions" | "greylit_extract" | ...

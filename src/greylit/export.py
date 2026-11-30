@@ -15,6 +15,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import openpyxl
+import pandas as pd
 from openpyxl.styles import Alignment, Font, PatternFill
 
 from greylit.models import (
@@ -24,6 +25,11 @@ from greylit.models import (
     Person,
     Publication,
 )
+
+# Below this row count, also write a CSV alongside the Parquet file — small
+# enough to open by hand, per the user's own confirmed preference
+# ("Parquet, CSV for small data").
+DEFAULT_CSV_THRESHOLD = 5000
 
 _FONT = "Arial"
 _HEADER_FILL = "4472C4"
@@ -88,6 +94,54 @@ def write_extraction_workbook(
 
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     wb.save(path)
+
+
+def write_network_tables(
+    out_dir: str | Path,
+    vertices: pd.DataFrame,
+    edges: pd.DataFrame,
+    *,
+    csv_threshold: int = DEFAULT_CSV_THRESHOLD,
+) -> dict[str, Path]:
+    """Write the `(vertices, edges)` tables from `greylit.network.build_corpus_tables`
+    as Parquet, ready for `igraph::graph_from_data_frame()` in R:
+
+        vertices_r <- arrow::read_parquet("documents.parquet")
+        edges_r    <- arrow::read_parquet("citation_edges.parquet")
+        g <- igraph::graph_from_data_frame(edges_r, directed = TRUE, vertices = vertices_r)
+
+    Requires `pyarrow` (install the `parquet` extra: `pip install
+    greylit-toolkit[parquet]`) — imported lazily so the base package doesn't
+    need it. Below `csv_threshold` rows, a CSV copy is also written (small
+    corpora are easier to spot-check by eye; large ones should stay in
+    Parquet, which is both smaller on disk and much faster to load in R at
+    the scale this toolkit targets).
+
+    Returns a dict of the paths actually written, keyed
+    "documents_parquet" / "documents_csv" / "citation_edges_parquet" / "citation_edges_csv".
+    """
+    try:
+        import pyarrow  # noqa: F401
+    except ImportError as exc:
+        raise ImportError(
+            "write_network_tables requires pyarrow. Install it with: "
+            "pip install greylit-toolkit[parquet]"
+        ) from exc
+
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    written: dict[str, Path] = {}
+
+    for name, df in [("documents", vertices), ("citation_edges", edges)]:
+        parquet_path = out_dir / f"{name}.parquet"
+        df.to_parquet(parquet_path, index=False)
+        written[f"{name}_parquet"] = parquet_path
+        if len(df) <= csv_threshold:
+            csv_path = out_dir / f"{name}.csv"
+            df.to_csv(csv_path, index=False)
+            written[f"{name}_csv"] = csv_path
+
+    return written
 
 
 def write_corpus_workbook(

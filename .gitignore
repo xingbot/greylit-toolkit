@@ -14,3 +14,10 @@ venv/
 *.xlsx
 !tests/fixtures/*.xlsx
 .DS_Store
+
+# R build/check artifacts
+r/*.Rcheck/
+r/*.tar.gz
+.Rhistory
+r/greylit/.Rproj.user/
+r/greylit/*.Rproj

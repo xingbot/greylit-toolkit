@@ -39,3 +39,22 @@ jobs:
   # ANTHROPIC_API_KEY as a secret. Keep it that way — don't add a live-API
   # test to this workflow without gating it behind a secret and a separate,
   # non-blocking job.
+
+  test-r:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: r-lib/actions/setup-r@v2
+        with:
+          use-public-rspm: true
+
+      - uses: r-lib/actions/setup-r-dependencies@v2
+        with:
+          working-directory: r/greylit
+          extra-packages: any::testthat, any::arrow
+          needs: check
+
+      - name: Test (testthat)
+        working-directory: r/greylit
+        run: Rscript -e 'devtools::test(stop_on_failure = TRUE)'

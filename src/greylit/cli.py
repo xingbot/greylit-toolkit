@@ -16,7 +16,11 @@ import click
 import pandas as pd
 
 from greylit.entities import build_organizations, build_people
-from greylit.export import write_corpus_workbook, write_extraction_workbook
+from greylit.export import (
+    write_corpus_workbook,
+    write_extraction_workbook,
+    write_network_tables,
+)
 from greylit.extract import extract_citations
 from greylit.ingest import (
     load_dimensions_export,
@@ -24,7 +28,12 @@ from greylit.ingest import (
     load_pubmed_export,
 )
 from greylit.models import Citation, ExtractionLogEntry, Publication
-from greylit.network import build_cocitation_graph, export_graphml, most_cited
+from greylit.network import (
+    build_cocitation_graph,
+    build_corpus_tables,
+    export_graphml,
+    most_cited,
+)
 
 
 @click.group()
@@ -104,23 +113,14 @@ def extract_batch(
     click.echo(f"Done: {len(all_citations)} citations across {len(df)} documents -> {out_path}")
 
 
-@main.command()
-@click.option("--pubmed", "pubmed_path", type=click.Path(exists=True), default=None)
-@click.option("--dimensions", "dimensions_path", type=click.Path(exists=True), default=None)
-@click.option("--greylit", "greylit_path", type=click.Path(exists=True), default=None)
-@click.option("--out", "out_path", required=True, type=click.Path(), help="Output corpus .xlsx path.")
-@click.option("--graph", "graph_path", type=click.Path(), default=None, help="Optional cocitation GraphML export.")
-@click.option("--fuzzy-threshold", default=90.0, show_default=True, help="Entity-resolution similarity threshold (0-100).")
-def merge(
+def _load_sources(
     pubmed_path: str | None,
     dimensions_path: str | None,
     greylit_path: str | None,
-    out_path: str,
-    graph_path: str | None,
-    fuzzy_threshold: float,
-) -> None:
-    """Merge PubMed / Dimensions / greylit-extract outputs into one corpus
-    workbook, with entity resolution and (optionally) a cocitation graph."""
+) -> tuple[list[Publication], list[Citation]]:
+    """Shared loading logic for `merge` and `export-network`: ingest
+    whichever of PubMed / Dimensions / greylit-extract sources were given
+    and return the combined `(publications, citations)` lists."""
     publications: list[Publication] = []
     citations: list[Citation] = []
 
@@ -140,6 +140,28 @@ def merge(
         citations.extend(cits)
         click.echo(f"greylit-extract: {len(cits)} citations")
 
+    return publications, citations
+
+
+@main.command()
+@click.option("--pubmed", "pubmed_path", type=click.Path(exists=True), default=None)
+@click.option("--dimensions", "dimensions_path", type=click.Path(exists=True), default=None)
+@click.option("--greylit", "greylit_path", type=click.Path(exists=True), default=None)
+@click.option("--out", "out_path", required=True, type=click.Path(), help="Output corpus .xlsx path.")
+@click.option("--graph", "graph_path", type=click.Path(), default=None, help="Optional cocitation GraphML export.")
+@click.option("--fuzzy-threshold", default=90.0, show_default=True, help="Entity-resolution similarity threshold (0-100).")
+def merge(
+    pubmed_path: str | None,
+    dimensions_path: str | None,
+    greylit_path: str | None,
+    out_path: str,
+    graph_path: str | None,
+    fuzzy_threshold: float,
+) -> None:
+    """Merge PubMed / Dimensions / greylit-extract outputs into one corpus
+    workbook, with entity resolution and (optionally) a cocitation graph."""
+    publications, citations = _load_sources(pubmed_path, dimensions_path, greylit_path)
+
     author_strings = [p.authors for p in publications if p.authors]
     people = build_people(author_strings, threshold=fuzzy_threshold)
     orgs = build_organizations([], threshold=fuzzy_threshold)  # no generic affiliation field yet; see docs
@@ -155,6 +177,51 @@ def merge(
         click.echo("Most-cited works:")
         for title, count in top:
             click.echo(f"  {count:>3}  {title}")
+
+
+@main.command("export-network")
+@click.option("--pubmed", "pubmed_path", type=click.Path(exists=True), default=None)
+@click.option("--dimensions", "dimensions_path", type=click.Path(exists=True), default=None)
+@click.option("--greylit", "greylit_path", type=click.Path(exists=True), default=None)
+@click.option(
+    "--out-dir", "out_dir", required=True, type=click.Path(),
+    help="Directory to write documents.parquet / citation_edges.parquet (+ .csv for small corpora) into.",
+)
+@click.option(
+    "--csv-threshold", default=5000, show_default=True,
+    help="Also write a .csv copy of any table at or below this many rows.",
+)
+def export_network(
+    pubmed_path: str | None,
+    dimensions_path: str | None,
+    greylit_path: str | None,
+    out_dir: str,
+    csv_threshold: int,
+) -> None:
+    """Merge sources and write Parquet (+ small-corpus CSV) vertex/edge
+    tables for R/igraph bibliometric analysis — see r/ in this repo.
+
+    Unlike `merge`'s GraphML export, this resolves a cited work against the
+    corpus's own publications wherever possible (shared DOI/PMID/title), so
+    internal citations collapse onto one graph node instead of duplicating
+    it (see `greylit.network.build_corpus_tables`). Requires the `parquet`
+    extra: `pip install greylit-toolkit[parquet]`.
+    """
+    publications, citations = _load_sources(pubmed_path, dimensions_path, greylit_path)
+    if not citations:
+        raise click.ClickException("No citations loaded — need at least --dimensions or --greylit.")
+
+    vertices, edges = build_corpus_tables(publications, citations)
+    written = write_network_tables(out_dir, vertices, edges, csv_threshold=csv_threshold)
+
+    n_corpus = int((vertices["kind"] == "corpus").sum())
+    n_external = int((vertices["kind"] == "external").sum())
+    click.echo(
+        f"{len(vertices)} vertices ({n_corpus} corpus, {n_external} external), "
+        f"{len(edges)} edges"
+    )
+    for label, path in written.items():
+        click.echo(f"  {label}: {path}")
 
 
 if __name__ == "__main__":

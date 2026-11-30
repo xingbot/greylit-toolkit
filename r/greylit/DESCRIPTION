@@ -1,0 +1,28 @@
+Package: greylit
+Title: Citation and Cocitation Networks from a Purpose-Built Literature Corpus
+Version: 0.1.0
+Authors@R: person("Dual-Use Research Group", role = c("aut", "cre"), email = "noreply@example.org")
+Description: Builds citation and cocitation networks (as 'igraph' objects)
+    from the vertex/edge Parquet (or CSV) tables exported by the
+    'greylit-toolkit' Python package's 'greylit export-network' command.
+    Unlike 'bibliometrix', this does not assume the corpus came from a
+    single indexed source such as Dimensions or Web of Science, and is
+    designed to stay fast at corpus sizes well beyond what a data.frame of
+    row-wise R loops can handle: network construction here is vectorized
+    (data.table-based) rather than looped, so it is built to scale from
+    hundreds of documents/thousands of references up toward tens of
+    thousands of documents and millions of references.
+License: MIT + file LICENSE
+Encoding: UTF-8
+Roxygen: list(markdown = TRUE)
+RoxygenNote: 7.3.1
+Depends: R (>= 4.1)
+Imports:
+    igraph (>= 1.5.0),
+    data.table (>= 1.14.0)
+Suggests:
+    arrow (>= 14.0.0),
+    testthat (>= 3.0.0)
+Config/testthat/edition: 3
+URL: https://github.com/xingbot/greylit-toolkit
+BugReports: https://github.com/xingbot/greylit-toolkit/issues

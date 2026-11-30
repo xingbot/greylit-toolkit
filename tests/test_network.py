@@ -1,5 +1,11 @@
-from greylit.models import Citation
-from greylit.network import build_citation_graph, build_cocitation_graph, most_cited
+from greylit.models import Citation, Publication
+from greylit.network import (
+    build_citation_graph,
+    build_cocitation_graph,
+    cited_key,
+    most_cited,
+    publication_key,
+)
 
 CITATIONS = [
     Citation(source_doc_title="Doc A", cited_title="Work X", cited_url_doi="doi:x"),
@@ -34,3 +40,16 @@ def test_most_cited_ranks_by_distinct_source_count():
     top_title, top_count = ranked[0]
     assert top_title == "Work X"
     assert top_count == 3
+
+
+def test_cited_key_and_publication_key_share_precedence():
+    """Same precedence on both sides is what lets build_corpus_tables
+    collapse a cited work onto its own Publication vertex."""
+    c = Citation(source_doc_title="Doc", cited_title="T", cited_url_doi="10.1/x")
+    p = Publication(title="T", doi="10.1/x")
+    assert cited_key(c) == publication_key(p) == "10.1/x"
+
+    # Falls through to title when no DOI/PMID/Dimensions-ID/external_id.
+    c2 = Citation(source_doc_title="Doc", cited_title="Only A Title")
+    p2 = Publication(title="Only A Title")
+    assert cited_key(c2) == publication_key(p2) == "Only A Title"
