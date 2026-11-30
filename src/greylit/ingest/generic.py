@@ -2,9 +2,15 @@
 
 Pass a `mapping` from `Publication` field names to your file's column names;
 anything you don't map is left as `None`. This is the escape hatch for
-Scopus exports, institutional repositories, or any other source — write a
-mapping once and reuse it, rather than needing a bespoke adapter module for
-every possible data source.
+institutional repositories or any other source with no dedicated adapter —
+write a mapping once and reuse it, rather than needing a bespoke adapter
+module for every possible data source.
+
+For a Scopus CSV export specifically, prefer `greylit.ingest.load_scopus_export`
+instead: it also parses each document's own "References" column into
+individual `Citation` records, which this generic loader (metadata only,
+no citations) can't do. `SCOPUS_EXAMPLE_MAPPING` below is still here for the
+metadata-only case (e.g. you don't need the cited-reference list).
 """
 
 from __future__ import annotations

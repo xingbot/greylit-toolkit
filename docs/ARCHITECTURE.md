@@ -21,9 +21,17 @@ src/greylit/
       pubmed.py       PubMed citation-manager exports.
       dimensions.py   Dimensions.ai exports (including resolved
                        "Cited references" when present).
+      scopus.py       Scopus CSV exports, including parsing each document's
+                       own "References" column into individual Citation
+                       records (not just metadata) -- see its module
+                       docstring for the single-quote-wrapped-field repair
+                       this needed on a real export, and how a reference
+                       entry's trailing DOI/URL/placeholder is told apart
+                       from its (left un-split) authors+title text.
       greylit_log.py  Round-trips greylit-toolkit's own extraction output.
       generic.py      Column-mapping-based loader for anything else
-                       (Scopus, institutional repositories, ...).
+                       (institutional repositories, Scopus metadata only
+                       without its reference lists, ...).
 
   entities/      Fuzzy entity resolution for author/organization name
                  variants (rapidfuzz-based clustering), producing the
@@ -35,6 +43,11 @@ src/greylit/
       citations.py    The networkx-based graph builders, and the shared
                        `cited_key`/`publication_key` identifier precedence
                        (DOI > PMID > Dimensions ID > external_id > title).
+                       DOIs are case-folded before comparison: different
+                       sources case them differently (e.g. a Scopus
+                       reference-list DOI vs. a PubMed export's own), and an
+                       uncased match would otherwise silently fail to
+                       collapse the same work onto one vertex.
       build.py        `build_corpus_tables`: the Parquet/R-facing path.
                        Resolves a Citation's cited work against the corpus's
                        own Publications (via the same key precedence, plus
@@ -112,11 +125,15 @@ easier to spot-check by eye in a format every tool can open without a
 Parquet reader.
 
 **Why `greylit.ingest` doesn't try to cover every possible source format.**
-PubMed and Dimensions are covered because their export shapes are stable and
-common. Everything else goes through `greylit.ingest.generic`'s column-
-mapping loader rather than a bespoke adapter — a mapping dict is cheaper to
-write and maintain than a new module for every possible literature database,
-and it's the pattern to follow if you want to add your own adapter for a
-source this package doesn't know about yet (a thin wrapper around
-`load_generic` is usually enough; see `ingest/generic.py`'s
-`SCOPUS_EXAMPLE_MAPPING` for the shape).
+PubMed, Dimensions, and Scopus are covered because their export shapes are
+stable and common (Scopus got a dedicated adapter rather than staying on the
+generic column-mapping loader specifically because its "References" column —
+a full cited-reference list per document — is worth parsing into real
+`Citation` records, not just metadata; `generic.py`'s `SCOPUS_EXAMPLE_MAPPING`
+still works for Scopus metadata alone if you don't need that). Everything
+else goes through `greylit.ingest.generic`'s column-mapping loader rather
+than a bespoke adapter — a mapping dict is cheaper to write and maintain
+than a new module for every possible literature database, and it's the
+pattern to follow if you want to add your own adapter for a source this
+package doesn't know about yet (a thin wrapper around `load_generic` is
+usually enough).

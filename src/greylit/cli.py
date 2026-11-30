@@ -26,6 +26,7 @@ from greylit.ingest import (
     load_dimensions_export,
     load_extraction_workbook,
     load_pubmed_export,
+    load_scopus_export,
 )
 from greylit.models import Citation, ExtractionLogEntry, Publication
 from greylit.network import (
@@ -117,10 +118,11 @@ def _load_sources(
     pubmed_path: str | None,
     dimensions_path: str | None,
     greylit_path: str | None,
+    scopus_path: str | None = None,
 ) -> tuple[list[Publication], list[Citation]]:
     """Shared loading logic for `merge` and `export-network`: ingest
-    whichever of PubMed / Dimensions / greylit-extract sources were given
-    and return the combined `(publications, citations)` lists."""
+    whichever of PubMed / Dimensions / Scopus / greylit-extract sources were
+    given and return the combined `(publications, citations)` lists."""
     publications: list[Publication] = []
     citations: list[Citation] = []
 
@@ -135,6 +137,12 @@ def _load_sources(
         citations.extend(cits)
         click.echo(f"Dimensions: {len(pubs)} publications, {len(cits)} resolved citations")
 
+    if scopus_path:
+        pubs, cits = load_scopus_export(scopus_path)
+        publications.extend(pubs)
+        citations.extend(cits)
+        click.echo(f"Scopus: {len(pubs)} publications, {len(cits)} reference-list citations")
+
     if greylit_path:
         _, cits = load_extraction_workbook(greylit_path)
         citations.extend(cits)
@@ -146,6 +154,7 @@ def _load_sources(
 @main.command()
 @click.option("--pubmed", "pubmed_path", type=click.Path(exists=True), default=None)
 @click.option("--dimensions", "dimensions_path", type=click.Path(exists=True), default=None)
+@click.option("--scopus", "scopus_path", type=click.Path(exists=True), default=None)
 @click.option("--greylit", "greylit_path", type=click.Path(exists=True), default=None)
 @click.option("--out", "out_path", required=True, type=click.Path(), help="Output corpus .xlsx path.")
 @click.option("--graph", "graph_path", type=click.Path(), default=None, help="Optional cocitation GraphML export.")
@@ -153,14 +162,16 @@ def _load_sources(
 def merge(
     pubmed_path: str | None,
     dimensions_path: str | None,
+    scopus_path: str | None,
     greylit_path: str | None,
     out_path: str,
     graph_path: str | None,
     fuzzy_threshold: float,
 ) -> None:
-    """Merge PubMed / Dimensions / greylit-extract outputs into one corpus
-    workbook, with entity resolution and (optionally) a cocitation graph."""
-    publications, citations = _load_sources(pubmed_path, dimensions_path, greylit_path)
+    """Merge PubMed / Dimensions / Scopus / greylit-extract outputs into one
+    corpus workbook, with entity resolution and (optionally) a cocitation
+    graph."""
+    publications, citations = _load_sources(pubmed_path, dimensions_path, greylit_path, scopus_path)
 
     author_strings = [p.authors for p in publications if p.authors]
     people = build_people(author_strings, threshold=fuzzy_threshold)
@@ -182,6 +193,7 @@ def merge(
 @main.command("export-network")
 @click.option("--pubmed", "pubmed_path", type=click.Path(exists=True), default=None)
 @click.option("--dimensions", "dimensions_path", type=click.Path(exists=True), default=None)
+@click.option("--scopus", "scopus_path", type=click.Path(exists=True), default=None)
 @click.option("--greylit", "greylit_path", type=click.Path(exists=True), default=None)
 @click.option(
     "--out-dir", "out_dir", required=True, type=click.Path(),
@@ -194,6 +206,7 @@ def merge(
 def export_network(
     pubmed_path: str | None,
     dimensions_path: str | None,
+    scopus_path: str | None,
     greylit_path: str | None,
     out_dir: str,
     csv_threshold: int,
@@ -207,7 +220,7 @@ def export_network(
     it (see `greylit.network.build_corpus_tables`). Requires the `parquet`
     extra: `pip install greylit-toolkit[parquet]`.
     """
-    publications, citations = _load_sources(pubmed_path, dimensions_path, greylit_path)
+    publications, citations = _load_sources(pubmed_path, dimensions_path, greylit_path, scopus_path)
     if not citations:
         raise click.ClickException("No citations loaded — need at least --dimensions or --greylit.")
 

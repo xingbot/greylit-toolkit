@@ -15,10 +15,31 @@ import networkx as nx
 from greylit.models import Citation, Publication
 
 
+def _normalize_identifier(value: str | None) -> str | None:
+    """Fold a DOI/URL identifier to a consistent case for key comparison.
+
+    DOIs are explicitly case-insensitive (per the DOI Foundation handbook),
+    but different sources disagree on how they're cased on the page --
+    PubMed/Dimensions exports tend to preserve the publisher's own casing,
+    while some grey-lit and Scopus pipelines lowercase everything. Without
+    this, two records of the same work would silently fail to collapse to
+    one graph vertex in `greylit.network.build.build_corpus_tables` purely
+    because of a casing difference, which defeats the entire point of using
+    a stable key. Folding case is a one-way, lossy comparison key only --
+    the original value is untouched everywhere it's displayed (e.g. the
+    `doi`/`url` vertex attributes `build_corpus_tables` writes out).
+    """
+    if not value:
+        return None
+    value = value.strip().lower()
+    return value or None
+
+
 def cited_key(c: Citation) -> str:
     """A best-effort stable identifier for a cited work: prefer a DOI/URL
     (less ambiguous than title spelling variants), fall back to title."""
-    return c.cited_url_doi or c.cited_title or f"<uncited:{c.source_doc_title}:{c.citation_number}>"
+    doi = _normalize_identifier(c.cited_url_doi)
+    return doi or c.cited_title or f"<uncited:{c.source_doc_title}:{c.citation_number}>"
 
 
 # Backwards-compatible alias; prefer the public name in new code.
@@ -31,7 +52,8 @@ def publication_key(p: Publication) -> str:
     pointing at the same work resolve to the same graph node (see
     `greylit.network.build`). Precedence: DOI > PMID > Dimensions ID >
     caller-supplied external_id > title."""
-    return p.doi or p.pmid or p.dimensions_id or p.external_id or p.title
+    doi = _normalize_identifier(p.doi)
+    return doi or p.pmid or p.dimensions_id or p.external_id or p.title
 
 
 def build_citation_graph(citations: list[Citation]) -> nx.DiGraph:

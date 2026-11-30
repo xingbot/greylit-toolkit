@@ -3,8 +3,8 @@
 Extract citation/reference data from **grey literature** — think-tank
 reports, NGO publications, government and IGO policy documents — that lack a
 machine-readable bibliography, and fold the result into a generalized
-literature-mapping pipeline alongside indexed sources like PubMed and
-Dimensions.
+literature-mapping pipeline alongside indexed sources like PubMed,
+Dimensions, and Scopus.
 
 Built out of a real research need: citation extraction is routinely the most
 labor-intensive part of mapping a literature across a nascent policy area,
@@ -26,7 +26,9 @@ method validated by hand across dozens of real documents (see
   inside a Claude Code session (driving its own WebFetch tool) rather than as
   a standalone script.
 - **`greylit.ingest`** — adapters that bring PubMed exports, Dimensions
-  exports, and this package's own extraction output into one shared schema.
+  exports, Scopus exports (including per-document cited-reference lists —
+  see `load_scopus_export`), and this package's own extraction output into
+  one shared schema.
 - **`greylit.entities`** — fuzzy entity resolution for author/organization
   name variants, producing resolved `people`/`orgs` roll-ups.
 - **`greylit.network`** — citation and cocitation graph construction
@@ -93,10 +95,17 @@ the next document.
 greylit merge \
   --pubmed pubmed_export.csv \
   --dimensions dimensions_export.xlsx \
+  --scopus scopus_export.csv \
   --greylit all_citations.xlsx \
   --out corpus.xlsx \
   --graph cocitation.graphml
 ```
+
+A Scopus export's own "References" column (one semicolon-joined
+"authors, title, DOI" string per cited work) is parsed into individual
+`Citation` records the same as any other source — see
+`greylit.ingest.load_scopus_export` for exactly what is and isn't split out
+of each reference string, and why.
 
 This produces one workbook with resolved `publications`, `people`, `orgs`,
 and `citations` sheets, plus (optionally) a cocitation GraphML file you can
@@ -107,7 +116,7 @@ open in Gephi.
 ```bash
 pip install -e ".[parquet]"
 greylit export-network --pubmed pubmed_export.csv --dimensions dimensions_export.xlsx \
-  --greylit all_citations.xlsx --out-dir network/
+  --scopus scopus_export.csv --greylit all_citations.xlsx --out-dir network/
 ```
 
 This resolves citations against the corpus's own publications wherever

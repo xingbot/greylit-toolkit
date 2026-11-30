@@ -53,3 +53,12 @@ def test_cited_key_and_publication_key_share_precedence():
     c2 = Citation(source_doc_title="Doc", cited_title="Only A Title")
     p2 = Publication(title="Only A Title")
     assert cited_key(c2) == publication_key(p2) == "Only A Title"
+
+
+def test_doi_keys_are_case_folded():
+    """Different sources case DOIs differently (publisher casing vs.
+    lowercased grey-lit/Scopus pipelines); without folding, the same work
+    would silently fail to collapse to one vertex in build_corpus_tables."""
+    c = Citation(source_doc_title="Doc", cited_title="T", cited_url_doi="10.1/ABC")
+    p = Publication(title="T", doi="10.1/abc")
+    assert cited_key(c) == publication_key(p) == "10.1/abc"
