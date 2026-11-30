@@ -1,0 +1,41 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch: {}
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12"]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: "pip"
+
+      - name: Install package + dev dependencies
+        run: pip install -e ".[dev]"
+
+      - name: Lint (ruff)
+        run: ruff check .
+
+      - name: Test (pytest)
+        run: pytest -q --cov=greylit --cov-report=term-missing
+
+  # Extraction tests that hit the live Anthropic API are intentionally NOT
+  # run here: this package's test suite (tests/) uses only synthetic
+  # fixtures and mocked/pure-function tests, so CI never needs
+  # ANTHROPIC_API_KEY as a secret. Keep it that way — don't add a live-API
+  # test to this workflow without gating it behind a secret and a separate,
+  # non-blocking job.
