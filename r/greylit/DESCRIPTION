@@ -1,8 +1,9 @@
 Package: greylit
-Title: Citation and Cocitation Networks from a Purpose-Built Literature Corpus
+Title: Citation, Cocitation, Coupling, and Co-Authorship Networks from a Purpose-Built Literature Corpus
 Version: 0.1.0
 Authors@R: person("Dual-Use Research Group", role = c("aut", "cre"), email = "noreply@example.org")
-Description: Builds citation and cocitation networks (as 'igraph' objects)
+Description: Builds citation, cocitation, bibliographic-coupling, and
+    co-authorship networks (as 'igraph' objects)
     from the vertex/edge Parquet (or CSV) tables exported by the
     'greylit-toolkit' Python package's 'greylit export-network' command.
     Unlike 'bibliometrix', this does not assume the corpus came from a
@@ -11,7 +12,11 @@ Description: Builds citation and cocitation networks (as 'igraph' objects)
     row-wise R loops can handle: network construction here is vectorized
     (data.table-based) rather than looped, so it is built to scale from
     hundreds of documents/thousands of references up toward tens of
-    thousands of documents and millions of references.
+    thousands of documents and millions of references. Includes
+    community detection, pruning, attribute-driven color/size styling with
+    colorblind-safe palettes, selective "Surname Year" labeling with
+    collision-avoiding placement, and GraphML export that preserves styling
+    in Gephi.
 License: MIT + file LICENSE
 Encoding: UTF-8
 Roxygen: list(markdown = TRUE)
@@ -19,9 +24,17 @@ RoxygenNote: 7.3.1
 Depends: R (>= 4.1)
 Imports:
     igraph (>= 1.5.0),
-    data.table (>= 1.14.0)
+    data.table (>= 1.14.0),
+    grDevices,
+    graphics,
+    stats,
+    utils
 Suggests:
     arrow (>= 14.0.0),
+    ggplot2 (>= 3.4.0),
+    ggraph (>= 2.1.0),
+    ggrepel (>= 0.9.2),
+    graphlayouts,
     testthat (>= 3.0.0)
 Config/testthat/edition: 3
 URL: https://github.com/xingbot/greylit-toolkit

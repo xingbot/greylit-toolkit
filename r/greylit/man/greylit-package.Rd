@@ -4,9 +4,9 @@
 \name{greylit-package}
 \alias{greylit}
 \alias{greylit-package}
-\title{greylit: citation and cocitation networks from a purpose-built corpus}
+\title{greylit: citation, cocitation, coupling, and co-authorship networks from a purpose-built corpus}
 \description{
-Builds citation and cocitation networks (as 'igraph' objects) from the vertex/edge Parquet (or CSV) tables exported by the 'greylit-toolkit' Python package's 'greylit export-network' command. Unlike 'bibliometrix', this does not assume the corpus came from a single indexed source such as Dimensions or Web of Science, and is designed to stay fast at corpus sizes well beyond what a data.frame of row-wise R loops can handle: network construction here is vectorized (data.table-based) rather than looped, so it is built to scale from hundreds of documents/thousands of references up toward tens of thousands of documents and millions of references.
+Builds citation, cocitation, bibliographic-coupling, and co-authorship networks (as 'igraph' objects) from the vertex/edge Parquet (or CSV) tables exported by the 'greylit-toolkit' Python package's 'greylit export-network' command. Unlike 'bibliometrix', this does not assume the corpus came from a single indexed source such as Dimensions or Web of Science, and is designed to stay fast at corpus sizes well beyond what a data.frame of row-wise R loops can handle: network construction here is vectorized (data.table-based) rather than looped, so it is built to scale from hundreds of documents/thousands of references up toward tens of thousands of documents and millions of references. Includes community detection, pruning, attribute-driven color/size styling with colorblind-safe palettes, selective "Surname Year" labeling with collision-avoiding placement, and GraphML export that preserves styling in Gephi.
 }
 \seealso{
 Useful links:

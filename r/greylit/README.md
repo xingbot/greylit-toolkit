@@ -28,6 +28,7 @@ limits of `bibliometrix` for this project's use case:
 ```r
 install.packages(c("igraph", "data.table"))
 install.packages("arrow")  # optional, but required to read large (Parquet) exports
+install.packages(c("ggraph", "ggrepel"))  # optional, for plot_network()'s repelled labels
 install.packages("r/greylit", repos = NULL, type = "source")  # from a clone of greylit-toolkit
 ```
 
@@ -52,6 +53,151 @@ igraph::write_graph(g, "citations.graphml", format = "graphml")
 igraph::degree(cg) |> sort(decreasing = TRUE) |> head()
 ```
 
+### Networks
+
+| Function | Nodes | Edge weight |
+|---|---|---|
+| `build_citation_graph()` | all works | directed, one edge per citation |
+| `build_cocitation_graph()` | cited works | # documents citing both |
+| `build_author_cocitation_graph()` | cited authors | # documents citing work by both |
+| `build_coupling_graph()` | citing documents | # references shared |
+| `build_coauthor_graph()` | authors | # documents co-authored |
+
+The three undirected builders share one pair-counting core (a `data.table`
+non-equi self-join on integer-coded keys) and the same scale controls:
+
+- `min_weight`: drop weak ties.
+- `normalize = "salton"` / `"jaccard"`: adds an edge `strength` that
+  corrects for overall popularity.
+- `min_citations` and `max_refs_per_doc` (cocitation), `max_citing_per_ref`
+  (coupling), `max_authors_per_doc` and `min_docs` (co-authorship): filters
+  applied *before* pairing, which is where the time and memory go.
+
+Timings on a synthetic corpus of 20,000 documents / 800,000 references
+(single core): cocitation over every cited work, 12 s (10.9M edges); with
+`min_citations = 20`, 1.5 s; bibliographic coupling, 3 s.
+
+### Cocitation analysis (documents and authors)
+
+`cocitation_analysis()` runs the whole pipeline in one call: build, metrics
+and communities on the full network, prune for display, style.
+
+```r
+docs    <- cocitation_analysis(tables$edges, tables$vertices, level = "documents")
+authors <- cocitation_analysis(tables$edges, tables$vertices, level = "authors")
+
+docs                     # summary: network size, thresholds used, clusters + top members
+plot(authors)            # legend names each cluster after its most-cited members
+docs$nodes               # every node: label, n_citations, community, degree, strength, pagerank, ...
+docs$clusters            # one row per cluster: size, total citations, top members
+docs$edges               # full edge list (weight, strength)
+write_gephi_graphml(docs$graph, "doc_cocitation.graphml", layout = "fr")
+```
+
+- `level = "documents"`: cited works linked when one document cites both.
+- `level = "authors"`: cited authors linked when one document cites work by
+  both (`build_author_cocitation_graph()`). `author_scope = "first"`
+  (default) counts each cited work under its first author, which holds up
+  against "et al."-truncated reference lists; `"all"` uses every listed
+  author. Spellings that differ only in case, periods, commas or spacing are
+  merged (`merge_variants`), and `aliases` handles the rest. Cited works
+  with no author text are left out, with a message giving the count; Scopus
+  reference strings are the usual case.
+- Defaults: `min_citations = 2`, `normalize = "salton"`. Communities are
+  detected on the normalized strength, so clusters reflect specific
+  association rather than shared popularity, and `plot()` lays out by it.
+- Scale safety: above `max_nodes` (20,000) cited items, `min_citations` is
+  raised; above `max_edges` (1M) edges, `min_weight` is raised. Each change
+  is reported in a message and recorded in `$params`. On the 20,000-document
+  / 800,000-reference synthetic corpus: documents 18 s, authors 30 s,
+  end to end.
+
+### Cocitation over time
+
+```r
+trend <- cocitation_over_time(tables$edges, tables$vertices, level = "documents", window = 5)
+trend                               # per-window sizes, event counts, longest-lived lineages
+plot(trend)                         # flow diagram: clusters per window, ribbons = shared nodes
+plot(trend, type = "panels")        # one network per window on a shared layout
+trend$transitions                   # matched cluster pairs: continue / split / merge
+trend$lineages                      # each research front's lifespan, peak size, top members
+write_gephi_graphml(period_graph(trend, "2015–2019"), "cocitation_2015_2019.graphml")
+```
+
+- Windows use the **citing** document's year (from `vertices$year`), since
+  that is when a cocitation happens. Citing documents with no year are left
+  out, with a message giving the count. Use `window`/`step` (with
+  `step < window` for sliding windows), explicit `breaks`, or
+  `cumulative = TRUE`.
+- Each window runs the same pipeline as `cocitation_analysis()`, with the
+  scale-safety thresholds applied per window and recorded in `$periods`.
+  Labels are computed once across all windows, so a work keeps the same
+  label throughout.
+- Clusters in consecutive windows are matched by Jaccard similarity over
+  the nodes present in both windows, so a front that keeps its core while
+  gaining newly cited works still counts as continuing. Matches at
+  `match_threshold` (0.3) or above are classified as continue / split /
+  merge; unmatched clusters emerge or dissolve.
+- Matches are chained into lineages, which keep one color across every
+  plot. On a split the best-matching child continues the lineage; on a
+  merge the best-matching parent's lineage continues.
+- `level = "authors"` works the same way.
+
+### Metrics, pruning, styling, plotting
+
+```r
+cg <- build_cocitation_graph(tables$edges, tables$vertices,
+                             min_citations = 5, normalize = "salton")
+cg <- add_metrics(cg)                         # degree, strength, pagerank, community
+cg <- prune_graph(cg, top_n = 200, by = "n_citations",
+                  min_weight = 2, giant_component = TRUE)
+cg <- style_graph(cg,
+  color_by      = "community",                # or "kind", "year", "source_title", ...
+  size_by       = "n_citations",
+  label_top_n   = 30,                         # label only the 30 largest nodes
+  edge_color_by = "source"
+)
+
+p <- plot_network(cg, legend_labels = c("1" = "Cluster A", "2" = "Cluster B"))
+ggplot2::ggsave("cocitation.png", p, width = 10, height = 8, dpi = 300, bg = "white")
+
+write_gephi_graphml(cg, "cocitation.graphml", layout = "fr")  # opens in Gephi already styled
+```
+
+- `add_metrics()` stores metrics as vertex attributes. Community ids are
+  ranked by size (`1` = largest) and seeded, so colors are stable between
+  runs. `betweenness` is opt-in because it is slow on large graphs.
+- `prune_graph()` applies, in order: edge weight threshold, top-N vertices
+  by a metric, minimum degree, largest component. Metrics computed before
+  pruning are kept, so rankings reflect the full corpus.
+- `style_graph()` writes igraph's standard plotting attributes (`color`,
+  `size`, `label`, edge `color`/`width`), so one styling step serves
+  `plot()`, `plot_network()`, and Gephi export.
+  - Categorical attributes: Okabe–Ito (colorblind-safe), HCL "Dark 3" past
+    8 groups. Only the `max_colors` largest groups get a color; the rest
+    are grey "Other". Numeric attributes: viridis. `palette` takes a
+    vector, a named vector (`c(corpus = "#0072B2", external = "#E69F00")`),
+    or any `hcl.pals()` / `palette.pals()` name.
+  - Labels default to "Surname Year" (`short_labels()`), disambiguated with
+    a/b suffixes, falling back to a truncated title where there is no
+    author. Only the `label_top_n` top-ranked nodes are labeled.
+- `plot_network()` uses `ggraph` + `ggrepel` when installed: labels are
+  pushed apart and off nodes, with leader lines and a white halo.
+  `engine = "igraph"` needs no extra packages but uses base igraph label
+  placement, which does not avoid overlaps; keep `label_top_n` small
+  there. `layout_network()` picks Fruchterman–Reingold, or DrL above 3,000
+  vertices.
+- `write_gephi_graphml()` converts colors to the `r`/`g`/`b` attributes
+  Gephi reads, keeps `size` and `label`, and optionally stores `x`/`y`.
+
+### Author parsing
+
+`split_authors()` and `author_table()` use the same delimiter rules as the
+Python side's `greylit.entities.split_author_string`. Those rules expect
+"Surname Initials, Surname Initials" (PubMed/Dimensions); for "Surname,
+Given; Surname, Given" pass `sep = ";"`. Name variants are not merged here:
+resolve them upstream with `greylit.entities`, or pass an `aliases` vector.
+
 ## What this does *not* do (yet)
 
 - **Fuzzy title matching.** Cross-resolution between a `Publication` and a
@@ -62,12 +208,6 @@ igraph::degree(cg) |> sort(decreasing = TRUE) |> head()
   and no shared ID will not collapse to one node. This is a known,
   documented limitation (see the main repo's `CONTRIBUTING.md`), not a
   silent approximation.
-- **Bibliographic-coupling networks, co-authorship networks, and the rest of
-  `bibliometrix`'s analysis surface.** This package covers citation and
-  cocitation networks only — the two network types this project's own
-  analysis needs first. Coupling/co-authorship on these same tables would
-  follow the same vectorized-join pattern as `build_cocitation_graph` and is
-  a natural extension, not a design change.
 
 ## Testing
 
@@ -75,8 +215,9 @@ igraph::degree(cg) |> sort(decreasing = TRUE) |> head()
 devtools::test()
 ```
 
-Tests exercise `build_citation_graph` / `build_cocitation_graph` / `most_cited`
-against small inline tables (no corpus needed), plus `read_greylit_tables`
-against the CSV path. The Parquet read path depends on `arrow`; where it
+Tests exercise the graph builders (including a brute-force cross-check of
+the pair counter on random data), metrics, pruning, styling, both plot
+engines, and Gephi export against small inline tables (no corpus needed),
+plus `read_greylit_tables` against the CSV path. The Parquet read path depends on `arrow`; where it
 isn't installed, `read_greylit_tables`'s own `arrow`-missing error path is
 tested instead of silently skipping coverage.

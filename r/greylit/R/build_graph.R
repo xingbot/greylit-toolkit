@@ -33,10 +33,11 @@ build_citation_graph <- function(edges, vertices = NULL) {
 #'
 #' Two cited works are connected if some source document cites both; the
 #' edge weight is how many source documents cite both. Built as a vectorized
-#' self-join on `source_key` (via `data.table`) rather than a nested loop
-#' over document pairs, which is the step that makes naive cocitation code
-#' (including `bibliometrix`'s, on non-Dimensions input) slow at scale: a
-#' self-join is O(sum of pairs actually present), not O(n_docs^2).
+#' non-equi self-join on integer-coded keys (via `data.table`) rather than a
+#' nested loop over document pairs, which is the step that makes naive
+#' cocitation code (including `bibliometrix`'s, on non-Dimensions input) slow
+#' at scale: the join is O(pairs actually present), not O(n_docs^2), and
+#' emits each unordered pair once rather than both orderings.
 #'
 #' @param edges A `data.frame`/`data.table` with `source_key` and
 #'   `target_key` columns.
@@ -47,42 +48,47 @@ build_citation_graph <- function(edges, vertices = NULL) {
 #'   the graph (default `1`, i.e. keep everything). Raising this is the
 #'   usual way to keep a dense cocitation graph tractable to lay out/plot at
 #'   scale, without changing the underlying computation.
+#' @param min_citations Only consider cited works cited by at least this many
+#'   distinct source documents (default `1`). Filtering *before* the
+#'   self-join is the single biggest lever on run time and memory for a large
+#'   corpus: most cited works in a real corpus are cited once, and dropping
+#'   them first removes most of the candidate pairs.
+#' @param normalize `"none"` (default), `"salton"`, or `"jaccard"`. When not
+#'   `"none"`, adds an edge attribute `strength` that corrects the raw
+#'   `weight` for how often each work is cited overall, so two
+#'   highly-cited classics don't dominate merely by being cited everywhere.
+#' @param max_refs_per_doc Ignore source documents with more than this many
+#'   references (default `Inf`). A single 1,000-reference review contributes
+#'   ~500,000 pairs on its own.
+#' @param keep_isolates Keep cited works (that pass `min_citations`) with no
+#'   remaining cocitation edges as isolated vertices (default `FALSE`).
 #'
-#' @return An `igraph` undirected weighted graph among cited works.
+#' @return An `igraph` undirected weighted graph among cited works. Each
+#'   vertex carries `n_citations` (distinct citing documents) plus any
+#'   `vertices` columns.
 #' @export
-build_cocitation_graph <- function(edges, vertices = NULL, min_weight = 1) {
-  dt <- data.table::as.data.table(edges)[, list(source_key, target_key)]
-  dt <- unique(dt)
+build_cocitation_graph <- function(edges, vertices = NULL, min_weight = 1,
+                                   min_citations = 1, normalize = "none",
+                                   max_refs_per_doc = Inf,
+                                   keep_isolates = FALSE) {
+  dt <- unique(data.table::as.data.table(edges)[, list(source_key, target_key)])
 
-  # Self-join each source's cited works against themselves to get every
-  # co-cited pair, then count how many sources produced each pair. Column
-  # names after a data.table self-join are source_key/target_key/i.target_key
-  # (the join column is shared; the repeated non-join column gets an "i."
-  # prefix) — renamed positionally here rather than relying on that exact
-  # name, since it is a data.table implementation detail.
-  pairs <- dt[dt, on = "source_key", allow.cartesian = TRUE]
-  data.table::setnames(pairs, c("source_key", "a", "b"))
-  pairs <- pairs[a < b]  # one row per unordered pair, not two
-
-  cocitation <- pairs[, list(weight = .N), by = list(a, b)]
-  cocitation <- cocitation[weight >= min_weight]
-
-  g <- if (nrow(cocitation) == 0) {
-    igraph::make_empty_graph(directed = FALSE)
-  } else {
-    igraph::graph_from_data_frame(cocitation, directed = FALSE)
+  cited <- dt[, list(n = .N), by = list(key = target_key)]
+  if (min_citations > 1) {
+    dt <- dt[target_key %in% cited[n >= min_citations, key]]
   }
 
-  if (!is.null(vertices) && igraph::vcount(g) > 0) {
-    vertices <- data.table::as.data.table(vertices)
-    node_keys <- igraph::V(g)$name
-    attrs <- vertices[match(node_keys, vertices$key)]
-    for (col in setdiff(names(attrs), "key")) {
-      igraph::vertex_attr(g, col) <- attrs[[col]]
-    }
-  }
+  pairs <- .pair_counts(dt$source_key, dt$target_key,
+    min_weight = min_weight, normalize = normalize,
+    max_group_size = max_refs_per_doc
+  )
+  kept <- attr(pairs, "item_counts")$key
 
-  g
+  g <- .pairs_to_graph(pairs, if (keep_isolates) kept else NULL)
+  if (igraph::vcount(g) > 0) {
+    igraph::V(g)$n_citations <- cited$n[match(igraph::V(g)$name, cited$key)]
+  }
+  .attach_vertex_attrs(g, vertices)
 }
 
 #' Rank cited works by number of distinct citing documents

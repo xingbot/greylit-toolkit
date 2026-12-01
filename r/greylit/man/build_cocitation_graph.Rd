@@ -4,7 +4,15 @@
 \alias{build_cocitation_graph}
 \title{Build an undirected cocitation graph}
 \usage{
-build_cocitation_graph(edges, vertices = NULL, min_weight = 1)
+build_cocitation_graph(
+  edges,
+  vertices = NULL,
+  min_weight = 1,
+  min_citations = 1,
+  normalize = "none",
+  max_refs_per_doc = Inf,
+  keep_isolates = FALSE
+)
 }
 \arguments{
 \item{edges}{A \code{data.frame}/\code{data.table} with \code{source_key} and
@@ -18,15 +26,36 @@ values, i.e. cited works).}
 the graph (default \code{1}, i.e. keep everything). Raising this is the
 usual way to keep a dense cocitation graph tractable to lay out/plot at
 scale, without changing the underlying computation.}
+
+\item{min_citations}{Only consider cited works cited by at least this many
+distinct source documents (default \code{1}). Filtering \emph{before} the
+self-join is the single biggest lever on run time and memory for a large
+corpus: most cited works in a real corpus are cited once, and dropping
+them first removes most of the candidate pairs.}
+
+\item{normalize}{\code{"none"} (default), \code{"salton"}, or \code{"jaccard"}. When not
+\code{"none"}, adds an edge attribute \code{strength} that corrects the raw
+\code{weight} for how often each work is cited overall, so two
+highly-cited classics don't dominate merely by being cited everywhere.}
+
+\item{max_refs_per_doc}{Ignore source documents with more than this many
+references (default \code{Inf}). A single 1,000-reference review contributes
+~500,000 pairs on its own.}
+
+\item{keep_isolates}{Keep cited works (that pass \code{min_citations}) with no
+remaining cocitation edges as isolated vertices (default \code{FALSE}).}
 }
 \value{
-An \code{igraph} undirected weighted graph among cited works.
+An \code{igraph} undirected weighted graph among cited works. Each
+vertex carries \code{n_citations} (distinct citing documents) plus any
+\code{vertices} columns.
 }
 \description{
 Two cited works are connected if some source document cites both; the
 edge weight is how many source documents cite both. Built as a vectorized
-self-join on \code{source_key} (via \code{data.table}) rather than a nested loop
-over document pairs, which is the step that makes naive cocitation code
-(including \code{bibliometrix}'s, on non-Dimensions input) slow at scale: a
-self-join is O(sum of pairs actually present), not O(n_docs^2).
+non-equi self-join on integer-coded keys (via \code{data.table}) rather than a
+nested loop over document pairs, which is the step that makes naive
+cocitation code (including \code{bibliometrix}'s, on non-Dimensions input) slow
+at scale: the join is O(pairs actually present), not O(n_docs^2), and
+emits each unordered pair once rather than both orderings.
 }

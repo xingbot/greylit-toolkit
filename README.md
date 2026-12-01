@@ -36,8 +36,10 @@ method validated by hand across dozens of real documents (see
   `build_corpus_tables` for the Parquet/CSV vertex-edge export below.
 - **`greylit.cli`** — a `greylit` command for extraction and corpus merging
   without writing any code.
-- **[`r/greylit`](r/greylit)** — an R package that builds `igraph` citation
-  and cocitation networks from this package's Parquet/CSV export, without
+- **[`r/greylit`](r/greylit)** — an R package that builds `igraph` citation,
+  cocitation, bibliographic-coupling, and co-authorship networks from this
+  package's Parquet/CSV export, with community detection, pruning, styling,
+  repelled labels, and styled Gephi export, without
   assuming the corpus came from a single indexed source the way
   `bibliometrix` does, and without the R-side performance ceiling that
   brings at real scale. See [`r/greylit/README.md`](r/greylit/README.md).
