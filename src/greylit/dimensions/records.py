@@ -102,6 +102,7 @@ def record_to_document(r: dict) -> Document:
         affiliations=affs,
         funders=funders,
         grant_ids=list(r.get("supporting_grant_ids") or []),
+        references=[f"dimensions:{x}" for x in (r.get("reference_ids") or [])],
         abstract=r.get("abstract"),
         acknowledgments=ack,
     )

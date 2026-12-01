@@ -56,7 +56,7 @@ DEFAULT_PRIORITY = ["tracker", "scopus", "dimensions", "pubmed", "openalex", "ex
 _ID_FIELDS = ["doi", "pmid", "dimensions_id", "scopus_eid", "openalex_id"]
 _SCALAR_FIELDS = ["year", "date", "doc_type", "raw_type", "venue", "doi", "pmid",
                   "dimensions_id", "scopus_eid", "openalex_id", "url", "abstract", "acknowledgments"]
-_LIST_FIELDS = ["authors", "affiliations", "funders", "grant_ids"]
+_LIST_FIELDS = ["authors", "affiliations", "funders", "grant_ids", "references"]
 _BLOCK_TOKENS = 3  # fuzzy candidates must share one of the record's 3 rarest title tokens
 
 

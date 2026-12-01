@@ -221,3 +221,18 @@ engines, and Gephi export against small inline tables (no corpus needed),
 plus `read_greylit_tables` against the CSV path. The Parquet read path depends on `arrow`; where it
 isn't installed, `read_greylit_tables`'s own `arrow`-missing error path is
 tested instead of silently skipping coverage.
+
+## Corpus networks (person- and document-keyed)
+
+`read_greylit_corpus()` reads what `greylit corpus export-network` writes.
+`collapse_versions()` merges preprints with their published versions in an
+edge table. `build_coauthor_graph_ids()` builds co-authorship on resolved
+person IDs, optionally for a year window. `pair_state()` /
+`pair_state_add()` / `pair_state_graph()` keep co-occurrence counts
+incrementally: weights are sums over documents, so new documents are added
+without recounting, and adding the same document twice is refused. The
+result is identical to a full rebuild. `structural_position()` computes
+per-window centrality percentiles and compares a group (default: the
+funded-network roster) with everyone else, with a permutation p-value: the
+structural co-production test (B.4) when run on pre- and post-trigger
+windows.

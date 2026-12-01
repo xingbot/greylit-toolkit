@@ -216,6 +216,28 @@ writes JSONL plus the exact queries it ran; add the JSONL to a corpus with
 ORCIDs, structured affiliations, funders, grant IDs and funding text, and
 undoes Dimensions' padding of incomplete dates.
 
+### Network tables for R
+
+```bash
+greylit corpus export-network corpus/ --funding funding/ --out network/
+```
+
+Writes `works`, `citation_edges` (from resolved reference lists, pointing at
+corpus documents where possible), `authorships` (document x person ID),
+`persons` (with funded-network roster columns when `--funding` is given) and
+`versions`, all keyed on stable IDs. In R:
+
+```r
+x  <- read_greylit_corpus("network/")
+e  <- collapse_versions(x$edges, x$versions)            # preprint + published = one work
+g  <- build_coauthor_graph_ids(x$authorships, x$persons, years = c(2016, 2022))
+st <- pair_state(x$authorships$doc_id, x$authorships$person_id)   # incremental counts
+st <- pair_state_add(st, new$doc_id, new$person_id)               # add documents later
+sp <- structural_position(x$authorships, x$persons,
+                          windows = data.frame(window = c("pre", "post"), start = c(2016, 2023), end = c(2022, 2025)))
+sp$summary   # roster vs others: mean centrality percentile, difference, permutation p
+```
+
 ## Merging into a corpus
 
 ```bash

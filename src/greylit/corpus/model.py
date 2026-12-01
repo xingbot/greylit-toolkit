@@ -68,6 +68,9 @@ class Document(BaseModel):
     affiliations: list[str] = Field(default_factory=list)
     funders: list[str] = Field(default_factory=list)
     grant_ids: list[str] = Field(default_factory=list)  # funder grant numbers, as exported (Dimensions)
+    # Works this document cites, as namespaced IDs ("dimensions:pub.123",
+    # "doi:10.1/x"), when a source provides a resolved reference list.
+    references: list[str] = Field(default_factory=list)
     abstract: str | None = None
     # Funding statement / acknowledgments section text, when a source has it:
     # the raw material for framing analysis and for funder links the

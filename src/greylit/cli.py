@@ -310,6 +310,24 @@ def corpus_check(corpus_dir, reference, flag, sources, expect, min_expected, out
 
 
 
+@corpus.command("export-network")
+@click.argument("corpus_dir", type=click.Path(exists=True, file_okay=False))
+@click.option("--funding", "funding_dir", default=None, type=click.Path(exists=True, file_okay=False),
+              help="A `greylit funding build` output directory, to add roster columns to persons.")
+@click.option("--out", "out_dir", required=True, type=click.Path(), help="Output directory.")
+def corpus_export_network(corpus_dir: str, funding_dir: str | None, out_dir: str) -> None:
+    """Write works / citation_edges / authorships / persons / versions tables
+    (CSV, plus Parquet if pyarrow is installed) for the R package."""
+    from greylit.corpus.export_network import export_network
+
+    written = export_network(corpus_dir, out_dir, funding_dir=funding_dir)
+    for label, path in written.items():
+        if label.endswith("_csv"):
+            with open(path, encoding="utf-8") as fh:
+                n = sum(1 for _ in fh) - 1
+            click.echo(f"{label[:-4]:16s} {n:8d} rows  {path}")
+
+
 @corpus.command("authors")
 @click.argument("corpus_dir", type=click.Path(exists=True, file_okay=False))
 @click.option("--openalex/--no-openalex", default=True, show_default=True,

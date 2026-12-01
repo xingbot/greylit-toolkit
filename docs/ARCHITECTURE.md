@@ -56,6 +56,8 @@ src/greylit/
       io.py           documents / provenance / versions tables (Parquet +
                        CSV).
       config.py       `greylit corpus build CONFIG.yaml`.
+      export_network.py  works / citation_edges / authorships / persons /
+                       versions tables for the R package.
 
   identity/      Author identity resolution on top of corpus/.
       openalex.py     Batched, cached OpenAlex lookups by DOI (full author
