@@ -109,6 +109,21 @@ The output directory gets `documents` (one row per distinct document),
 `versions` (preprint/published pairs). Rebuilding with `keep_ids_from`
 pointing at the previous output keeps every document's ID.
 
+### Completeness checks
+
+```bash
+greylit corpus check corpus/ --reference tracker --flag bsai_focus \
+  --expect pubmed=journal --out corpus/reconciliation/
+```
+
+Reports, for each source: what share of the reference documents it holds
+(by year and document type), which expected documents it is missing, and
+which years look incomplete (a source's coverage dropping to zero or far
+below its usual level, or the whole corpus dipping in a year relative to
+its neighbours). Fuzzy and near-year title matches are listed for review.
+`--fail-on-gaps` exits non-zero so the check can gate a pipeline. The same
+checks run after every build when the corpus config has a `checks:` block.
+
 ## Merging into a corpus
 
 ```bash

@@ -53,3 +53,16 @@ sources:
   - adapter: extraction_log
     path: exports/greylit_extraction_log.csv
     source_batch: greylit_extraction_2026-12
+
+# Completeness checks, run after every build; reports land in
+# <output>/reconciliation/<name>/ (coverage, gaps, year_anomalies,
+# match_review CSVs + summary.md). See greylit/corpus/reconcile.py.
+checks:
+  - name: bsai_focus
+    reference: tracker            # documents in this source ...
+    flag: bsai_focus              # ... with this flag
+    doc_types:                    # what each source is expected to hold
+      pubmed: [journal]
+      dimensions: [journal, preprint, conference, book, unknown]
+      extraction_log: [grey_lit]
+    min_expected: 3               # ignore year cells with fewer reference docs

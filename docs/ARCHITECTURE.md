@@ -49,6 +49,10 @@ src/greylit/
                        then blocked fuzzy title; DOI-conflict veto),
                        priority-based field merging, stable IDs.
       versions.py     Preprint -> published-version links.
+      reconcile.py    Standing completeness checks: coverage by source x
+                       year x type against a reference set, per-source gap
+                       lists, missing-year / coverage-drop / corpus-dip
+                       detection, fuzzy-match review.
       io.py           documents / provenance / versions tables (Parquet +
                        CSV).
       config.py       `greylit corpus build CONFIG.yaml`.

@@ -5,6 +5,7 @@
     greylit merge --pubmed pubmed.csv --dimensions dimensions.xlsx \\
         --greylit out.xlsx --out corpus.xlsx --graph citations.graphml
     greylit corpus build corpus.yaml
+    greylit corpus check corpus/ --reference tracker --flag bsai_focus
 
 Run `greylit COMMAND --help` for details on any command.
 """
@@ -264,8 +265,47 @@ def corpus_build(config_path: str) -> None:
         click.echo(f"{r.source:15s} {r.source_batch:24s} {r.n_records:6d} records: "
                    f"{r.n_new} new, {r.n_matched} matched ({methods})")
     click.echo(f"{len(res.corpus.documents)} documents, {len(res.corpus.provenance)} provenance rows")
+    for name, rep in res.checks.items():
+        click.echo(f"\nCheck '{name}':")
+        for line in rep.summary:
+            click.echo(f"  {line}")
     for label, path in res.written.items():
         click.echo(f"  {label}: {path}")
+
+
+@corpus.command("check")
+@click.argument("corpus_dir", type=click.Path(exists=True, file_okay=False))
+@click.option("--reference", default=None, help="Check coverage of documents found in this source (e.g. tracker).")
+@click.option("--flag", default=None, help="Check coverage of documents with this flag (e.g. bsai_focus).")
+@click.option("--source", "sources", multiple=True, help="Only check these sources (repeatable).")
+@click.option("--expect", "expect", multiple=True,
+              help="SOURCE=TYPE[,TYPE...]: document types SOURCE should hold, e.g. pubmed=journal.")
+@click.option("--min-expected", default=5, show_default=True,
+              help="Ignore year/source cells with fewer reference documents than this.")
+@click.option("--out", "out_dir", default=None, type=click.Path(),
+              help="Write coverage / gaps / year_anomalies / match_review CSVs and summary.md here.")
+@click.option("--fail-on-gaps", is_flag=True,
+              help="Exit with status 1 if any expected document is missing or any year anomaly is found.")
+def corpus_check(corpus_dir, reference, flag, sources, expect, min_expected, out_dir, fail_on_gaps) -> None:
+    """Coverage and gap report for a built corpus: which sources are missing
+    which documents, and which years look incomplete."""
+    from greylit.corpus import read_corpus, reconcile, write_report
+
+    doc_types = {}
+    for item in expect:
+        if "=" not in item:
+            raise click.BadParameter(f"{item!r}: expected SOURCE=TYPE[,TYPE...]", param_hint="--expect")
+        src, types = item.split("=", 1)
+        doc_types[src.strip()] = [t.strip() for t in types.split(",") if t.strip()]
+    rep = reconcile(read_corpus(corpus_dir), reference=reference, flag=flag,
+                    sources=list(sources) or None, doc_types=doc_types or None, min_expected=min_expected)
+    for line in rep.summary:
+        click.echo(line)
+    if out_dir:
+        for label, path in write_report(rep, out_dir).items():
+            click.echo(f"  {label}: {path}")
+    if fail_on_gaps and (len(rep.gaps) or len(rep.year_anomalies)):
+        sys.exit(1)
 
 
 if __name__ == "__main__":

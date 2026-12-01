@@ -23,17 +23,30 @@ Example (``docs/examples/corpus.example.yaml`` has a fuller one)::
 
 Sources are added in the order listed. Relative paths resolve against the
 config file's directory.
+
+Optional ``checks`` run the reconciliation report (``greylit.corpus.reconcile``)
+after every build, writing to ``<output>/reconciliation/<name>/``::
+
+    checks:
+      - name: bsai_focus
+        reference: tracker          # documents in this source ...
+        flag: bsai_focus            # ... and/or with this flag
+        doc_types:                  # what each source is expected to hold
+          pubmed: [journal]
+          scopus: [journal, conference, book, preprint]
+        min_expected: 3
 """
 
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from .adapters import ADAPTERS
 from .io import read_corpus, write_corpus
 from .merge import AddReport, Corpus, CorpusBuilder
+from .reconcile import ReconcileReport, reconcile, write_report
 
 
 @dataclass
@@ -41,6 +54,7 @@ class BuildResult:
     corpus: Corpus
     reports: list[AddReport]
     written: dict[str, Path]
+    checks: dict[str, ReconcileReport] = field(default_factory=dict)
 
 
 def load_config(path: str | Path) -> dict:
@@ -88,5 +102,16 @@ def build_from_config(cfg: dict | str | Path, *, write: bool = True) -> BuildRes
         reports.append(builder.add(records, source=source, source_batch=str(src["source_batch"])))
 
     corpus = builder.result()
-    written = write_corpus(corpus, resolve(cfg.get("output", "corpus"))) if write else {}
-    return BuildResult(corpus=corpus, reports=reports, written=written)
+    out_dir = resolve(cfg.get("output", "corpus"))
+    written = write_corpus(corpus, out_dir) if write else {}
+
+    checks = {}
+    for i, chk in enumerate(cfg.get("checks") or []):
+        name = chk.get("name") or f"check_{i + 1}"
+        params = {k: chk[k] for k in ("reference", "flag", "sources", "doc_types", "drop_ratio", "min_expected")
+                  if k in chk}
+        checks[name] = reconcile(corpus, **params)
+        if write:
+            for label, path in write_report(checks[name], out_dir / "reconciliation" / name).items():
+                written[f"check_{name}_{label}"] = path
+    return BuildResult(corpus=corpus, reports=reports, written=written, checks=checks)
