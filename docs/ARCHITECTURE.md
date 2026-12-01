@@ -65,6 +65,16 @@ src/greylit/
                        Scopus / Dimensions IDs; name-only fallback kept
                        separate; stable person IDs; id_conflict flag.
 
+  funding/       Funding-network linkage on top of corpus/ and identity/.
+      grants.py       Grants-export loader; funder normalization (OPP /
+                       Open Philanthropy / Coefficient Giving -> one key).
+      orgs.py         Strict affiliation -> recipient matching (exact,
+                       alias, reordered, typo, parent; multi-org strings);
+                       institution-wide detection.
+      linkage.py      person <-> funder <-> date <-> amount links; roster
+                       with funded_since; document funder acknowledgments;
+                       pre-registration record.
+
   entities/      Fuzzy entity resolution for author/organization name
                  variants (rapidfuzz-based clustering), producing the
                  Person/Organization roll-ups.
@@ -194,3 +204,12 @@ through durable identifiers (ORCID, OpenAlex, Scopus, Dimensions),
 transitively, so an OpenAlex split person is rejoined by ORCID. Authorships
 with no identifier stay separate, name-keyed persons; possible links to
 ID-backed persons are listed for review, never applied automatically.
+
+**Why organization matching is strict, and the roster conservative.** On
+the AIxBio data, token-set fuzzy matching linked "University of
+California" to "University of Southern California" and "Cognition" to a
+rationality summer programme. A false organization match silently puts
+people into a funding network, which is the very variable the
+co-production test measures, so `greylit.funding` accepts only exact,
+aliased, reordered and typo-level matches, and keeps institution-wide and
+parent-organization links out of the roster unless asked for.

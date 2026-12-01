@@ -37,6 +37,9 @@ method validated by hand across dozens of real documents (see
 - **`greylit.identity`** — author identity resolution on top of the corpus:
   ORCID / OpenAlex / Scopus / Dimensions IDs per authorship, persons joined
   by durable IDs rather than name strings: `greylit corpus authors corpus/`.
+- **`greylit.funding`** — grants -> organizations -> people, with dates and
+  amounts, and a pre-registrable funded-network roster:
+  `greylit funding build`.
 - **`greylit.entities`** — fuzzy entity resolution for author/organization
   name variants, producing resolved `people`/`orgs` roll-ups.
 - **`greylit.network`** — citation and cocitation graph construction
@@ -143,6 +146,33 @@ an ID-backed person; same-name pairs between the two are written to
 `person_candidates.csv` for review. Outputs: `authorships.csv` (document x
 author position, with IDs and `person_id`) and `persons.csv`. Person IDs
 are kept across reruns.
+
+### Funding-network linkage
+
+```bash
+greylit funding build --grants grants_export.csv --people people.csv --corpus corpus/ \
+  --focus-area "Biosecurity & Pandemic Preparedness" --focus-area "Potential Risks from Advanced AI" \
+  --out funding/
+```
+
+Links people to funders through their affiliations: grant recipients
+(Open Philanthropy / Coefficient Giving export format; funder labels such
+as OPP, Open Philanthropy and Coefficient Giving are normalized to one
+funder) are matched strictly to affiliation strings, from a `people` sheet
+and/or the dated institutions on P2 authorships. Writes `funding_links.csv`
+(person x affiliation x grant), `funded_roster.csv` (per person:
+`funded_since`, `funded_since_observed`, funders, recipients), document
+funder acknowledgments, and `funding_params.json` (inputs' SHA-256 hashes,
+parameters, timestamp) so the roster can be pre-registered before any
+outcome is examined.
+
+A link means "affiliated with an organization that received this grant",
+not "paid by this grant". Grants to whole universities and similar bodies,
+and matches to a parent organization, stay in the links but are left out
+of the roster by default; `--institution-wide NAME` marks further broad
+recipients. Set `--focus-area` for a study, or a global-health donation
+counts as membership. `--as-of DATE` freezes the roster at a pre-event
+cutoff.
 
 ## Merging into a corpus
 
