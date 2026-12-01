@@ -6,6 +6,7 @@
         --greylit out.xlsx --out corpus.xlsx --graph citations.graphml
     greylit corpus build corpus.yaml
     greylit corpus check corpus/ --reference tracker --flag bsai_focus
+    greylit corpus authors corpus/
 
 Run `greylit COMMAND --help` for details on any command.
 """
@@ -306,6 +307,44 @@ def corpus_check(corpus_dir, reference, flag, sources, expect, min_expected, out
             click.echo(f"  {label}: {path}")
     if fail_on_gaps and (len(rep.gaps) or len(rep.year_anomalies)):
         sys.exit(1)
+
+
+
+@corpus.command("authors")
+@click.argument("corpus_dir", type=click.Path(exists=True, file_okay=False))
+@click.option("--openalex/--no-openalex", default=True, show_default=True,
+              help="Look DOIs up in OpenAlex for author IDs and ORCIDs.")
+@click.option("--cache", "cache_dir", default=None, type=click.Path(),
+              help="OpenAlex response cache (default: CORPUS_DIR/.cache/openalex).")
+@click.option("--mailto", default=None,
+              help="Optional contact email for OpenAlex's polite pool. Never sent unless given.")
+def corpus_authors(corpus_dir: str, openalex: bool, cache_dir: str | None, mailto: str | None) -> None:
+    """Resolve the corpus's authors to durable person IDs.
+
+    Writes authorships.csv (one row per document x author position, with
+    ORCID / OpenAlex / Scopus / Dimensions IDs and a person_id),
+    persons.csv, and person_candidates.csv (same-name pairs to review) into
+    CORPUS_DIR. Person IDs from a previous persons.csv are kept.
+    """
+    from pathlib import Path
+
+    from greylit.corpus import read_corpus
+    from greylit.identity import (
+        OpenAlexClient,
+        read_persons,
+        resolve_identities,
+        write_identities,
+    )
+
+    client = None
+    if openalex:
+        client = OpenAlexClient(cache_dir or Path(corpus_dir) / ".cache" / "openalex", mailto=mailto)
+    res = resolve_identities(read_corpus(corpus_dir), client=client,
+                             existing_persons=read_persons(corpus_dir))
+    for line in res.summary:
+        click.echo(line)
+    for label, path in write_identities(res, corpus_dir).items():
+        click.echo(f"  {label}: {path}")
 
 
 if __name__ == "__main__":

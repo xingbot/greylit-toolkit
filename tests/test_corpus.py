@@ -294,3 +294,16 @@ def test_config_errors(tmp_path):
     cfg.write_text("output: x\n")
     with pytest.raises(ValueError, match="sources"):
         build_from_config(cfg)
+
+
+def test_read_corpus_written_before_a_field_existed(tmp_path):
+    """A corpus written by an older schema (no author_ids column) still loads."""
+    import pandas as pd
+
+    b, _ = build()
+    write_corpus(b.result(), tmp_path, parquet=False)
+    df = pd.read_csv(tmp_path / "documents.csv", dtype=str, keep_default_na=False)
+    df.drop(columns=["author_ids"]).to_csv(tmp_path / "documents.csv", index=False)
+    back = read_corpus(tmp_path)
+    assert len(back.documents) == len(b.result().documents)
+    assert all(d.author_ids == [] for d in back.documents)

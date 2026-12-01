@@ -57,6 +57,14 @@ src/greylit/
                        CSV).
       config.py       `greylit corpus build CONFIG.yaml`.
 
+  identity/      Author identity resolution on top of corpus/.
+      openalex.py     Batched, cached OpenAlex lookups by DOI (full author
+                       lists for works the list endpoint truncates at 100).
+      resolve.py      Authorships (doc x position) with source and OpenAlex
+                       IDs; persons by union-find over ORCID / OpenAlex /
+                       Scopus / Dimensions IDs; name-only fallback kept
+                       separate; stable person IDs; id_conflict flag.
+
   entities/      Fuzzy entity resolution for author/organization name
                  variants (rapidfuzz-based clustering), producing the
                  Person/Organization roll-ups.
@@ -176,3 +184,13 @@ sources' author strings for the same paper ("Smith J" / "John Smith") would
 double-count people if unioned, so each list comes whole from the
 highest-priority source that has one. Flags are OR-ed (a document is
 "focus" if any source says so); identifiers are unioned.
+
+**Why author identity is ID-first, with names only as a fallback.**
+`greylit.entities` clusters name strings by fuzzy similarity, which is fine
+for a first pass over a few hundred documents but cannot tell two people
+with one name apart, or one person with three spellings together, at the
+scale of a field-wide study. `greylit.identity` joins authorships only
+through durable identifiers (ORCID, OpenAlex, Scopus, Dimensions),
+transitively, so an OpenAlex split person is rejoined by ORCID. Authorships
+with no identifier stay separate, name-keyed persons; possible links to
+ID-backed persons are listed for review, never applied automatically.

@@ -60,6 +60,11 @@ class Document(BaseModel):
     external_ids: dict[str, str] = Field(default_factory=dict)
 
     authors: list[str] = Field(default_factory=list)
+    # Per-author identifiers from the same source as ``authors``, aligned by
+    # position: author_ids[i] holds author i's IDs by namespace, e.g.
+    # {"scopus": "57201234567", "orcid": "0000-0002-..."}. Empty when the
+    # source gave none; resolution to persons is ``greylit.identity``'s job.
+    author_ids: list[dict[str, str]] = Field(default_factory=list)
     affiliations: list[str] = Field(default_factory=list)
     funders: list[str] = Field(default_factory=list)
     abstract: str | None = None

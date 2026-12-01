@@ -21,7 +21,7 @@ from .versions import version_links
 
 LIST_SEP = " | "
 _LIST_COLS = ["authors", "affiliations", "funders", "sources", "source_batch"]
-_DICT_COLS = ["external_ids", "flags"]
+_DICT_COLS = ["external_ids", "flags", "author_ids"]  # stored as JSON text
 
 
 def documents_frame(docs: list[Document]) -> pd.DataFrame:
@@ -82,16 +82,25 @@ def read_corpus(in_dir: str | Path) -> Corpus:
         docs = pd.read_parquet(d / "documents.parquet")
         prov = pd.read_parquet(d / "provenance.parquet")
         for c in _LIST_COLS:
+            if c not in docs.columns:
+                docs[c] = None
             docs[c] = docs[c].map(lambda v: [] if v is None else list(v))
     else:
         docs = pd.read_csv(d / "documents.csv", dtype=str, keep_default_na=False)
         prov = pd.read_csv(d / "provenance.csv", dtype=str, keep_default_na=False)
         for c in _LIST_COLS:
+            if c not in docs.columns:
+                docs[c] = ""
             docs[c] = docs[c].map(lambda v: [x for x in str(v).split(LIST_SEP) if x] if v else [])
     for c in _DICT_COLS:
-        docs[c] = docs[c].map(lambda v: json.loads(v) if isinstance(v, str) and v else {})
+        if c not in docs.columns:  # older corpus written before this field existed
+            docs[c] = ""
+        empty = [] if c == "author_ids" else {}
+        docs[c] = docs[c].map(lambda v, e=empty: json.loads(v) if isinstance(v, str) and v else type(e)())
 
-    fields = list(Document.model_fields)
+    # Columns a newer schema added are filled with the field's default, so a
+    # corpus written by an older version still loads (and can seed IDs).
+    fields = [f for f in Document.model_fields if f in docs.columns]
     documents = []
     for rec in docs[fields].to_dict("records"):
         documents.append(Document(**{k: _none_if_blank(v) for k, v in rec.items()}))

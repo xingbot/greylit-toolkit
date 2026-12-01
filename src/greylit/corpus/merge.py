@@ -74,6 +74,24 @@ class AddReport:
     by_method: dict[str, int] = field(default_factory=dict)
 
 
+def _surname_key(name: str) -> str:
+    """Rough surname for alignment checks: "Gamma, Cy" -> "gamma";
+    "Cy Gamma" -> "gamma"; "Gamma C." -> "gamma"."""
+    name = name.strip()
+    if "," in name:
+        return normalize_title(name.split(",")[0]) or ""
+    parts = [p for p in (normalize_title(name) or "").split() if len(p) > 1]
+    if not parts:
+        return ""
+    # "Surname Initials" (PubMed/Scopus abbreviated) vs "Given Surname"
+    tail = name.split()[-1].replace(".", "")
+    return parts[0] if (tail.isupper() and len(tail) <= 3) else parts[-1]
+
+
+def _same_people(a: list[str], b: list[str]) -> bool:
+    return len(a) == len(b) and all(_surname_key(x) == _surname_key(y) for x, y in zip(a, b))
+
+
 def _dois_conflict(a: str | None, b: str | None) -> bool:
     """Two DOIs name different documents, unless one is a truncation of the
     other (seen in hand-edited exports: "10.1126/science.adq197" for
@@ -276,6 +294,13 @@ class CorpusBuilder:
             if val and (not getattr(target, f) or better(f)):
                 setattr(target, f, list(val))
                 src[f] = source
+                if f == "authors":
+                    target.author_ids = [dict(x) for x in rec.author_ids]
+            elif f == "authors" and val and rec.author_ids and not target.author_ids \
+                    and _same_people(target.authors, val):
+                # Keep the higher-priority names but adopt this source's IDs
+                # when its author list is the same people in the same order.
+                target.author_ids = [dict(x) for x in rec.author_ids]
 
         for k, v in rec.flags.items():
             target.flags[k] = bool(target.flags.get(k, False) or v)

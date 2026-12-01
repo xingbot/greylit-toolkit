@@ -34,6 +34,9 @@ method validated by hand across dozens of real documents (see
   from any mix of Scopus, Dimensions, PubMed, extraction-log and tracker
   exports, with a provenance table recording which source holds which
   document. Driven by a YAML config: `greylit corpus build corpus.yaml`.
+- **`greylit.identity`** — author identity resolution on top of the corpus:
+  ORCID / OpenAlex / Scopus / Dimensions IDs per authorship, persons joined
+  by durable IDs rather than name strings: `greylit corpus authors corpus/`.
 - **`greylit.entities`** — fuzzy entity resolution for author/organization
   name variants, producing resolved `people`/`orgs` roll-ups.
 - **`greylit.network`** — citation and cocitation graph construction
@@ -123,6 +126,23 @@ below its usual level, or the whole corpus dipping in a year relative to
 its neighbours). Fuzzy and near-year title matches are listed for review.
 `--fail-on-gaps` exits non-zero so the check can gate a pipeline. The same
 checks run after every build when the corpus config has a `checks:` block.
+
+### Author identities
+
+```bash
+greylit corpus authors corpus/
+```
+
+Resolves author name strings to durable person IDs. It uses the per-author
+IDs a source provides (Scopus author IDs, Dimensions researcher IDs) and
+looks each DOI up in OpenAlex for OpenAlex author IDs and ORCIDs (cached in
+`corpus/.cache/openalex`; no contact details are sent unless you pass
+`--mailto`). Authorships sharing any durable ID become one person.
+Authorships with no ID are grouped by exact name only and never merged into
+an ID-backed person; same-name pairs between the two are written to
+`person_candidates.csv` for review. Outputs: `authorships.csv` (document x
+author position, with IDs and `person_id`) and `persons.csv`. Person IDs
+are kept across reruns.
 
 ## Merging into a corpus
 

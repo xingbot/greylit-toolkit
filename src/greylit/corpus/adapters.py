@@ -12,6 +12,7 @@ refer to them (see ``greylit.corpus.config``).
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -89,12 +90,22 @@ def _doi_and_url(*values) -> tuple[str | None, str | None]:
 # -- Scopus -----------------------------------------------------------------------
 
 
-def from_scopus(path: str | Path, **_) -> list[SourceRecord]:
+_SCOPUS_AUTHOR_ID = re.compile(r"^\d{6,}$")
+
+
+def from_scopus(path: str | Path, external_id_columns: dict[str, str] | None = None, **_) -> list[SourceRecord]:
     """Scopus CSV export (the format ``bibliometrix::convert2df(dbsource =
     "scopus")`` reads). Uses the Scopus ingest adapter's quoting repair for
     hand-edited files. Authors come from "Author full names" when present
     (one "Surname, Given (id)" per entry), else "Authors"; affiliations from
-    "Affiliations"; funders from "Funding Details"."""
+    "Affiliations"; funders from "Funding Details".
+
+    Per-author Scopus IDs are taken from "Author full names" or from
+    "Author(s) ID", but only when there is one plausible ID (6+ digits) per
+    author: hand-assembled Scopus-format files sometimes reuse "Author(s)
+    ID" for something else. ``external_id_columns`` maps a namespace to a
+    column holding a *document* ID, e.g. ``{"tracker": "Author(s) ID"}``
+    for such a file, so it joins the tracker exactly."""
     from greylit.ingest.scopus import _parse_rows
 
     header, rows = _parse_rows(Path(path))
@@ -105,10 +116,16 @@ def from_scopus(path: str | Path, **_) -> list[SourceRecord]:
         if not title:
             continue
         full = _col(row, "Author full names")
-        authors = (
-            [a.split(" (")[0].strip() for a in split_list(full, ";")] if full
-            else split_list(_col(row, "Authors"), ";")
-        )
+        if full:
+            entries = split_list(full, ";")
+            authors = [a.split(" (")[0].strip() for a in entries]
+            ids = [m.group(1) if (m := re.search(r"\((\d{6,})\)\s*$", a)) else None for a in entries]
+        else:
+            authors = split_list(_col(row, "Authors"), ";")
+            ids = [x.strip() for x in (_col(row, "Author(s) ID") or "").split(";") if x.strip()]
+            if len(ids) != len(authors) or not all(_SCOPUS_AUTHOR_ID.match(x) for x in ids):
+                ids = []
+        author_ids = [{"scopus": i} if i else {} for i in ids] if any(ids) else []
         doi, url = _doi_and_url(_col(row, "DOI"), _col(row, "Link"))
         raw_type = _col(row, "Document Type")
         stage = _col(row, "Publication Stage")
@@ -125,10 +142,15 @@ def from_scopus(path: str | Path, **_) -> list[SourceRecord]:
             pmid=_col(row, "PubMed ID"),
             scopus_eid=_col(row, "EID"),
             authors=authors,
+            author_ids=author_ids,
             affiliations=split_list(_col(row, "Affiliations"), ";"),
             funders=split_list(_col(row, "Funding Details"), ";"),
             abstract=_col(row, "Abstract"),
         )
+        for ns, column in (external_id_columns or {}).items():
+            v = _col(row, column)
+            if v:
+                doc.external_ids[ns] = v
         out.append(SourceRecord(doc, doc.scopus_eid))
     return out
 
@@ -162,6 +184,8 @@ def from_dimensions(path: str | Path, sheet: str | int = 0, **_) -> list[SourceR
             pmid=_col(row, "PubMed ID", "PMID"),
             dimensions_id=_col(row, "Publication ID"),
             authors=split_list(_col(row, "Authors"), ";"),
+            author_ids=_aligned_ids(_col(row, "Authors"), _col(row, "Dimensions researcher IDs",
+                                                               "Researcher IDs", "Researcher ID"), "dimensions"),
             affiliations=split_list(_col(
                 row, "Authors Affiliations - Name of Research organization",
                 "Research Organizations - standardized", "Authors Affiliations"), ";"),
@@ -170,6 +194,18 @@ def from_dimensions(path: str | Path, sheet: str | int = 0, **_) -> list[SourceR
         )
         out.append(SourceRecord(doc, doc.dimensions_id))
     return out
+
+
+def _aligned_ids(names, ids, namespace: str) -> list[dict[str, str]]:
+    """Per-author IDs from a parallel ";"-separated column, only if it lines
+    up one-to-one with the author list ("" entries allowed)."""
+    if not names or not ids:
+        return []
+    n = [x for x in str(names).split(";") if x.strip()]
+    i = [x.strip() for x in str(ids).split(";")]
+    if len(i) != len(n):
+        return []
+    return [{namespace: x} if x else {} for x in i]
 
 
 # -- PubMed -------------------------------------------------------------------------
