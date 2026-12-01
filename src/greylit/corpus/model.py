@@ -67,7 +67,12 @@ class Document(BaseModel):
     author_ids: list[dict[str, str]] = Field(default_factory=list)
     affiliations: list[str] = Field(default_factory=list)
     funders: list[str] = Field(default_factory=list)
+    grant_ids: list[str] = Field(default_factory=list)  # funder grant numbers, as exported (Dimensions)
     abstract: str | None = None
+    # Funding statement / acknowledgments section text, when a source has it:
+    # the raw material for framing analysis and for funder links the
+    # structured fields miss.
+    acknowledgments: str | None = None
 
     flags: dict[str, bool] = Field(default_factory=dict)
 

@@ -11,7 +11,9 @@ provenance trail.
    missing, but only if exactly one document qualifies (online-first vs.
    issue year is the usual cause);
 4. fuzzy title (``rapidfuzz`` token-sort ratio >= ``fuzzy_threshold``)
-   within year +/- 1, again only if the best candidate is unambiguous.
+   within year +/- 1, only between titles with identical numbers (part 1 vs
+   part 2 of a series are different documents), and only if the best
+   candidate is unambiguous.
    Candidates are blocked on the record's three rarest title words (an
    inverted index), so this stays fast at tens of thousands of documents:
    a title at >= 95% token similarity shares almost all its words.
@@ -53,8 +55,8 @@ DEFAULT_PRIORITY = ["tracker", "scopus", "dimensions", "pubmed", "openalex", "ex
 
 _ID_FIELDS = ["doi", "pmid", "dimensions_id", "scopus_eid", "openalex_id"]
 _SCALAR_FIELDS = ["year", "date", "doc_type", "raw_type", "venue", "doi", "pmid",
-                  "dimensions_id", "scopus_eid", "openalex_id", "url", "abstract"]
-_LIST_FIELDS = ["authors", "affiliations", "funders"]
+                  "dimensions_id", "scopus_eid", "openalex_id", "url", "abstract", "acknowledgments"]
+_LIST_FIELDS = ["authors", "affiliations", "funders", "grant_ids"]
 _BLOCK_TOKENS = 3  # fuzzy candidates must share one of the record's 3 rarest title tokens
 
 
@@ -90,6 +92,13 @@ def _surname_key(name: str) -> str:
 
 def _same_people(a: list[str], b: list[str]) -> bool:
     return len(a) == len(b) and all(_surname_key(x) == _surname_key(y) for x, y in zip(a, b))
+
+
+def _numbers(norm_title: str) -> frozenset[str]:
+    """Tokens containing digits. Titles that differ in these ("... global
+    stage 1" / "... stage 2", "Report 2023" / "Report 2024") are different
+    documents however similar the rest is."""
+    return frozenset(t for t in norm_title.split() if any(c.isdigit() for c in t))
 
 
 def _dois_conflict(a: str | None, b: str | None) -> bool:
@@ -222,7 +231,9 @@ class CorpusBuilder:
             for y in years:
                 for t in rare:
                     cand |= self._token_index.get((y, t), set())
-            pool = {c: self._norm_title[c] for c in cand if compatible(c)}
+            nums = _numbers(norm)
+            pool = {c: self._norm_title[c] for c in cand
+                    if compatible(c) and _numbers(self._norm_title[c]) == nums}
             if pool:
                 hits = process.extract(norm, pool, scorer=fuzz.token_sort_ratio,
                                        score_cutoff=self.fuzzy_threshold, limit=2)

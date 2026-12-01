@@ -347,5 +347,79 @@ def corpus_authors(corpus_dir: str, openalex: bool, cache_dir: str | None, mailt
         click.echo(f"  {label}: {path}")
 
 
+
+def _file_sheet(spec: str) -> tuple[str, str | None]:
+    """"book.xlsx:grants" -> ("book.xlsx", "grants"); "grants.csv" -> (path, None)."""
+    if ":" in spec and spec.rsplit(":", 1)[0].lower().endswith((".xlsx", ".xlsm", ".xls")):
+        path, sheet = spec.rsplit(":", 1)
+        return path, sheet
+    return spec, None
+
+
+@main.group()
+def funding() -> None:
+    """Funding-network linkage: grants -> organizations -> people."""
+
+
+@funding.command("build")
+@click.option("--grants", "grants_specs", multiple=True, required=True,
+              help="Grants table, FILE.csv or BOOK.xlsx:SHEET (repeatable; overlapping rows are de-duplicated).")
+@click.option("--grants-source", default=None,
+              help="Funder name for grants files without a Source column, e.g. 'Coefficient Giving'.")
+@click.option("--people", "people_spec", default=None, help="People sheet with person/affiliations columns.")
+@click.option("--corpus", "corpus_dir", default=None, type=click.Path(exists=True, file_okay=False),
+              help="Corpus directory: adds P2 persons/authorships (dated affiliations) and document funders.")
+@click.option("--aliases", "aliases_path", default=None, type=click.Path(exists=True),
+              help="YAML mapping of affiliation spellings to grant-recipient names.")
+@click.option("--focus-area", "focus_areas", multiple=True, help="Only count grants in these focus areas.")
+@click.option("--funder", "funders", multiple=True, help="Only count these funder keys (e.g. coefficient_giving).")
+@click.option("--as-of", default=None, help="Ignore grants dated after this ISO date (a frozen pre-event roster).")
+@click.option("--include-institution-wide", is_flag=True,
+              help="Let grants to whole universities etc. place every affiliate in the roster.")
+@click.option("--out", "out_dir", required=True, type=click.Path(), help="Output directory.")
+def funding_build(grants_specs, grants_source, people_spec, corpus_dir, aliases_path, focus_areas, funders,
+                  as_of, include_institution_wide, out_dir) -> None:
+    """Build person <-> funder <-> date <-> amount links and the funded-network roster."""
+    from pathlib import Path
+
+    import yaml
+
+    from greylit.corpus import read_corpus
+    from greylit.funding import (
+        affiliations_from_authorships,
+        affiliations_from_people_sheet,
+        build_funding_network,
+        combine_grants,
+        load_grants,
+        write_funding,
+    )
+
+    grants = combine_grants(*[load_grants(*_file_sheet(spec), source=grants_source, dataset=spec)
+                              for spec in grants_specs])
+    persons = corpus = None
+    aff_tables = []
+    if corpus_dir:
+        corpus = read_corpus(corpus_dir)
+        if (Path(corpus_dir) / "persons.csv").exists():
+            persons = pd.read_csv(Path(corpus_dir) / "persons.csv", dtype=str)
+            auth = pd.read_csv(Path(corpus_dir) / "authorships.csv", dtype=str)
+            aff_tables.append(affiliations_from_authorships(auth, corpus))
+    if people_spec:
+        path, sheet = _file_sheet(people_spec)
+        people = pd.read_excel(path, sheet_name=sheet or 0) if sheet or path.endswith(".xlsx") else pd.read_csv(path)
+        aff_tables.append(affiliations_from_people_sheet(people, persons))
+    if not aff_tables:
+        raise click.ClickException("Need --people and/or --corpus (with persons from `greylit corpus authors`).")
+    aliases = yaml.safe_load(Path(aliases_path).read_text()) if aliases_path else None
+    res = build_funding_network(grants, pd.concat(aff_tables, ignore_index=True), corpus=corpus, aliases=aliases,
+                                focus_areas=list(focus_areas) or None, funders=list(funders) or None,
+                                as_of=as_of, include_institution_wide=include_institution_wide)
+    for line in res.summary:
+        click.echo(line)
+    inputs = [_file_sheet(s)[0] for s in grants_specs] + ([_file_sheet(people_spec)[0]] if people_spec else [])
+    for label, path in write_funding(res, grants, out_dir, inputs=inputs).items():
+        click.echo(f"  {label}: {path}")
+
+
 if __name__ == "__main__":
     sys.exit(main())

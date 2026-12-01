@@ -146,6 +146,7 @@ def from_scopus(path: str | Path, external_id_columns: dict[str, str] | None = N
             affiliations=split_list(_col(row, "Affiliations"), ";"),
             funders=split_list(_col(row, "Funding Details"), ";"),
             abstract=_col(row, "Abstract"),
+            acknowledgments=_col(row, "Funding Texts", "Funding Text 1"),
         )
         for ns, column in (external_id_columns or {}).items():
             v = _col(row, column)
@@ -190,7 +191,9 @@ def from_dimensions(path: str | Path, sheet: str | int = 0, **_) -> list[SourceR
                 row, "Authors Affiliations - Name of Research organization",
                 "Research Organizations - standardized", "Authors Affiliations"), ";"),
             funders=split_list(_col(row, "Funder", "Funders"), ";"),
+            grant_ids=split_list(_col(row, "Grant IDs of Supporting Grants", "Grant IDs"), ";"),
             abstract=_col(row, "Abstract"),
+            acknowledgments=" ".join(x for x in [_col(row, "Acknowledgements"), _col(row, "Funding")] if x) or None,
         )
         out.append(SourceRecord(doc, doc.dimensions_id))
     return out
@@ -287,7 +290,7 @@ TRACKER_DEFAULT_COLUMNS: dict[str, str | list[str]] = {
     "url": ["URL", "Url", "Link"],
     "authors": ["Authors", "Author(s)"],
     "affiliations": ["Affiliations", "Organizations"],
-    "funders": ["Funders", "Funder", "Funding"],
+    "funders": ["Funders", "Funders/Support", "Funder", "Funding"],
     "venue": ["Source Title", "Source title", "Venue", "Publisher", "Outlet"],
     "type": ["Type", "Masthead Section", "Document Type", "Category"],
     "peer_reviewed": ["Peer reviewed", "Peer Reviewed", "Peer-reviewed"],

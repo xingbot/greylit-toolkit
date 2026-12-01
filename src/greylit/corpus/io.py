@@ -20,7 +20,7 @@ from .model import Document, ProvenanceRecord
 from .versions import version_links
 
 LIST_SEP = " | "
-_LIST_COLS = ["authors", "affiliations", "funders", "sources", "source_batch"]
+_LIST_COLS = ["authors", "affiliations", "funders", "grant_ids", "sources", "source_batch"]
 _DICT_COLS = ["external_ids", "flags", "author_ids"]  # stored as JSON text
 
 

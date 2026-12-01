@@ -307,3 +307,20 @@ def test_read_corpus_written_before_a_field_existed(tmp_path):
     back = read_corpus(tmp_path)
     assert len(back.documents) == len(b.result().documents)
     assert all(d.author_ids == [] for d in back.documents)
+
+
+def test_fuzzy_never_merges_titles_differing_in_numbers():
+    from greylit.corpus import Document
+    from greylit.corpus.adapters import SourceRecord
+
+    b = CorpusBuilder()
+    rep = b.add([
+        SourceRecord(Document(title="Big data, artificial intelligence and biosecurity on the global stage 1",
+                              year=2023), "55"),
+        SourceRecord(Document(title="Big data, artificial intelligence and biosecurity on the global stage 2",
+                              year=2023), "56"),
+        SourceRecord(Document(title="Big data, artifical intelligence and biosecurity on the global stage 2",
+                              year=2023), "57"),  # a typo copy of part 2 still matches part 2
+    ], "tracker", "t1")
+    assert rep.by_method == {"new": 2, "fuzzy_title": 1}
+    assert len(b.result().documents) == 2
