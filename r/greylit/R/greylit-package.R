@@ -1,11 +1,18 @@
-#' greylit: citation and cocitation networks from a purpose-built corpus
+#' greylit: citation, cocitation, coupling, and co-authorship networks from a purpose-built corpus
 #'
 #' @keywords internal
 #' @import data.table
-#' @importFrom igraph graph_from_data_frame make_empty_graph vcount ecount V vertex_attr<-
 #' @importFrom utils head
 "_PACKAGE"
 
 ## usethis namespace: start
 ## usethis namespace: end
 NULL
+
+# Column names used inside data.table `[` and ggplot2::aes() calls.
+utils::globalVariables(c(
+  "source_key", "target_key", "key", "title", "n", "n_citing_docs",
+  "a", "b", "i.a", "x.b", "g", "i", "id", "gsize", "weight", "strength",
+  "doc", "author", "kind",
+  "x", "y", "size", "label", "width", "color", ".group", ".value"
+))

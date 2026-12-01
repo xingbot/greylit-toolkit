@@ -52,7 +52,7 @@ jobs:
       - uses: r-lib/actions/setup-r-dependencies@v2
         with:
           working-directory: r/greylit
-          extra-packages: any::testthat, any::arrow
+          extra-packages: any::testthat, any::arrow, any::devtools, any::ggraph, any::ggrepel
           needs: check
 
       - name: Test (testthat)

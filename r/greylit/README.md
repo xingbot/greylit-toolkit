@@ -28,6 +28,7 @@ limits of `bibliometrix` for this project's use case:
 ```r
 install.packages(c("igraph", "data.table"))
 install.packages("arrow")  # optional, but required to read large (Parquet) exports
+install.packages(c("ggraph", "ggrepel"))  # optional, for plot_network()'s repelled labels
 install.packages("r/greylit", repos = NULL, type = "source")  # from a clone of greylit-toolkit
 ```
 
@@ -52,6 +53,84 @@ igraph::write_graph(g, "citations.graphml", format = "graphml")
 igraph::degree(cg) |> sort(decreasing = TRUE) |> head()
 ```
 
+### Networks
+
+| Function | Nodes | Edge weight |
+|---|---|---|
+| `build_citation_graph()` | all works | directed, one edge per citation |
+| `build_cocitation_graph()` | cited works | # documents citing both |
+| `build_coupling_graph()` | citing documents | # references shared |
+| `build_coauthor_graph()` | authors | # documents co-authored |
+
+The three undirected builders share one pair-counting core (a `data.table`
+non-equi self-join on integer-coded keys) and the same scale controls:
+
+- `min_weight`: drop weak ties.
+- `normalize = "salton"` / `"jaccard"`: adds an edge `strength` that
+  corrects for overall popularity.
+- `min_citations` and `max_refs_per_doc` (cocitation), `max_citing_per_ref`
+  (coupling), `max_authors_per_doc` and `min_docs` (co-authorship): filters
+  applied *before* pairing, which is where the time and memory go.
+
+Timings on a synthetic corpus of 20,000 documents / 800,000 references
+(single core): cocitation over every cited work, 12 s (10.9M edges); with
+`min_citations = 20`, 1.5 s; bibliographic coupling, 3 s.
+
+### Metrics, pruning, styling, plotting
+
+```r
+cg <- build_cocitation_graph(tables$edges, tables$vertices,
+                             min_citations = 5, normalize = "salton")
+cg <- add_metrics(cg)                         # degree, strength, pagerank, community
+cg <- prune_graph(cg, top_n = 200, by = "n_citations",
+                  min_weight = 2, giant_component = TRUE)
+cg <- style_graph(cg,
+  color_by      = "community",                # or "kind", "year", "source_title", ...
+  size_by       = "n_citations",
+  label_top_n   = 30,                         # label only the 30 largest nodes
+  edge_color_by = "source"
+)
+
+p <- plot_network(cg, legend_labels = c("1" = "Cluster A", "2" = "Cluster B"))
+ggplot2::ggsave("cocitation.png", p, width = 10, height = 8, dpi = 300, bg = "white")
+
+write_gephi_graphml(cg, "cocitation.graphml", layout = "fr")  # opens in Gephi already styled
+```
+
+- `add_metrics()` stores metrics as vertex attributes. Community ids are
+  ranked by size (`1` = largest) and seeded, so colors are stable between
+  runs. `betweenness` is opt-in because it is slow on large graphs.
+- `prune_graph()` applies, in order: edge weight threshold, top-N vertices
+  by a metric, minimum degree, largest component. Metrics computed before
+  pruning are kept, so rankings reflect the full corpus.
+- `style_graph()` writes igraph's standard plotting attributes (`color`,
+  `size`, `label`, edge `color`/`width`), so one styling step serves
+  `plot()`, `plot_network()`, and Gephi export.
+  - Categorical attributes: Okabe–Ito (colorblind-safe), HCL "Dark 3" past
+    8 groups. Only the `max_colors` largest groups get a color; the rest
+    are grey "Other". Numeric attributes: viridis. `palette` takes a
+    vector, a named vector (`c(corpus = "#0072B2", external = "#E69F00")`),
+    or any `hcl.pals()` / `palette.pals()` name.
+  - Labels default to "Surname Year" (`short_labels()`), disambiguated with
+    a/b suffixes, falling back to a truncated title where there is no
+    author. Only the `label_top_n` top-ranked nodes are labeled.
+- `plot_network()` uses `ggraph` + `ggrepel` when installed: labels are
+  pushed apart and off nodes, with leader lines and a white halo.
+  `engine = "igraph"` needs no extra packages but uses base igraph label
+  placement, which does not avoid overlaps; keep `label_top_n` small
+  there. `layout_network()` picks Fruchterman–Reingold, or DrL above 3,000
+  vertices.
+- `write_gephi_graphml()` converts colors to the `r`/`g`/`b` attributes
+  Gephi reads, keeps `size` and `label`, and optionally stores `x`/`y`.
+
+### Author parsing
+
+`split_authors()` and `author_table()` use the same delimiter rules as the
+Python side's `greylit.entities.split_author_string`. Those rules expect
+"Surname Initials, Surname Initials" (PubMed/Dimensions); for "Surname,
+Given; Surname, Given" pass `sep = ";"`. Name variants are not merged here:
+resolve them upstream with `greylit.entities`, or pass an `aliases` vector.
+
 ## What this does *not* do (yet)
 
 - **Fuzzy title matching.** Cross-resolution between a `Publication` and a
@@ -62,12 +141,6 @@ igraph::degree(cg) |> sort(decreasing = TRUE) |> head()
   and no shared ID will not collapse to one node. This is a known,
   documented limitation (see the main repo's `CONTRIBUTING.md`), not a
   silent approximation.
-- **Bibliographic-coupling networks, co-authorship networks, and the rest of
-  `bibliometrix`'s analysis surface.** This package covers citation and
-  cocitation networks only — the two network types this project's own
-  analysis needs first. Coupling/co-authorship on these same tables would
-  follow the same vectorized-join pattern as `build_cocitation_graph` and is
-  a natural extension, not a design change.
 
 ## Testing
 
@@ -75,8 +148,9 @@ igraph::degree(cg) |> sort(decreasing = TRUE) |> head()
 devtools::test()
 ```
 
-Tests exercise `build_citation_graph` / `build_cocitation_graph` / `most_cited`
-against small inline tables (no corpus needed), plus `read_greylit_tables`
-against the CSV path. The Parquet read path depends on `arrow`; where it
+Tests exercise the graph builders (including a brute-force cross-check of
+the pair counter on random data), metrics, pruning, styling, both plot
+engines, and Gephi export against small inline tables (no corpus needed),
+plus `read_greylit_tables` against the CSV path. The Parquet read path depends on `arrow`; where it
 isn't installed, `read_greylit_tables`'s own `arrow`-missing error path is
 tested instead of silently skipping coverage.
