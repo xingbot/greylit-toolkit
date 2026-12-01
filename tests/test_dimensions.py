@@ -182,6 +182,9 @@ def test_record_to_document():
     assert d.authors == ["Ada Alpha", "Bo Beta", "Cy Gamma"]
     assert d.author_ids == [{"dimensions": "ur.111", "orcid": "0000-0001-2345-6789"},
                             {"orcid": "0000-0002-0000-0001"}, {}]
+    two = record_to_document(pub(3, authors=[{"first_name": "A", "last_name": "S",
+                                               "orcid": ["0000-0002-3283-7118", "0000-0001-5127-8203"]}]))
+    assert two.author_ids == [{"orcid": "0000-0001-5127-8203|0000-0002-3283-7118"}]
     assert d.date == "2023-05-17" and d.doc_type == DocType.JOURNAL and d.venue == "J Toys"
     assert d.affiliations == ["Toy Center for Biosecurity"] and d.funders == ["Open Philanthropy"]
     assert d.grant_ids == ["grant.1"] and "Funded by" in d.acknowledgments

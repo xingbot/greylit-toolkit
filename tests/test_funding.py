@@ -161,6 +161,21 @@ def test_doc_funding_and_write(tmp_path, grants, affs):
     assert meta["inputs"][0]["sha256"] and meta["roster_sha256"] and meta["built_at_utc"]
 
 
+def test_funders_found_in_acknowledgment_text(grants, affs):
+    from greylit.funding.grants import funders_in_text
+
+    assert funders_in_text("This work is supported by Open Philanthropy Project #133072.") == ["coefficient_giving"]
+    assert funders_in_text("E.C.A. was supported by the Center for Effective Altruism.") == ["cea"]
+    assert funders_in_text("We thank the SFF reviewers and OPP staff.") == []  # short labels ignored in prose
+    b = CorpusBuilder()
+    b.add([SourceRecord(Document(title="Text only", year=2021,
+                                 acknowledgments="Supported by a grant from the Open Philanthropy Project."), "1")],
+          "tracker", "t1")
+    df = build_funding_network(grants, affs, corpus=b.result()).doc_funding.iloc[0]
+    assert df.funder_keys_structured == "" and df.funder_keys_text == "coefficient_giving"
+    assert df.funder_keys == "coefficient_giving"
+
+
 def test_cli_funding_build(tmp_path):
     r = CliRunner().invoke(main, ["funding", "build", "--grants", str(FX / "grants.csv"),
                                   "--people", str(FX / "people.csv"), "--out", str(tmp_path)])

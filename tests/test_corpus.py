@@ -324,3 +324,16 @@ def test_fuzzy_never_merges_titles_differing_in_numbers():
     ], "tracker", "t1")
     assert rep.by_method == {"new": 2, "fuzzy_title": 1}
     assert len(b.result().documents) == 2
+
+
+def test_rebuild_replaces_provenance_of_reingested_batches(tmp_path):
+    b, _ = build()
+    first = b.result()
+    write_corpus(first, tmp_path / "v1")
+    b2 = CorpusBuilder(existing=read_corpus(tmp_path / "v1"))
+    b2.add(from_table(FX / "tracker.csv", flags=TRACKER_FLAGS), "tracker", "tracker_t1")  # same batch again
+    b2.add(from_table(FX / "tracker.csv", flags=TRACKER_FLAGS), "tracker", "tracker_t2")  # a new batch
+    prov = b2.result().provenance
+    assert sum(p.source_batch == "tracker_t1" for p in prov) == 4  # replaced, not doubled
+    assert sum(p.source_batch == "tracker_t2" for p in prov) == 4
+    assert len(prov) == len(first.provenance) + 4

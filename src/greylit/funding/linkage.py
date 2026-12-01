@@ -36,7 +36,7 @@ import pandas as pd
 from greylit.corpus import Corpus
 from greylit.identity.resolve import name_key
 
-from .grants import funder_key
+from .grants import funder_key, funders_in_text
 from .orgs import OrgMatcher, org_key, split_recipients
 
 AFF_COLS = ["person_key", "person_name", "affiliation", "year", "source"]
@@ -206,12 +206,22 @@ def _roster(links: pd.DataFrame, affiliations: pd.DataFrame) -> pd.DataFrame:
 
 
 def _doc_funding(corpus: Corpus) -> pd.DataFrame:
+    """Per document: funders from structured fields (``funders``) and from
+    acknowledgment / funding-statement text, kept apart so each link's
+    evidence is visible. Philanthropic funders are often missing from
+    structured funder fields (none of the EA-network funders appeared in
+    Dimensions' funder lists for the AIxBio corpus) but named in the text."""
     rows = []
     for d in corpus.documents:
-        keys = sorted({k for f in d.funders if (k := funder_key(f))})
+        structured = sorted({k for f in d.funders if (k := funder_key(f))})
+        text = sorted(set(funders_in_text(d.acknowledgments)))
         rows.append({"doc_id": d.doc_id, "year": d.year, "doc_type": d.doc_type.value,
-                     "funders_raw": "; ".join(d.funders), "funder_keys": "; ".join(keys)})
-    return pd.DataFrame(rows, columns=["doc_id", "year", "doc_type", "funders_raw", "funder_keys"])
+                     "funders_raw": "; ".join(d.funders),
+                     "funder_keys_structured": "; ".join(structured),
+                     "funder_keys_text": "; ".join(text),
+                     "funder_keys": "; ".join(sorted(set(structured) | set(text)))})
+    return pd.DataFrame(rows, columns=["doc_id", "year", "doc_type", "funders_raw", "funder_keys_structured",
+                                       "funder_keys_text", "funder_keys"])
 
 
 def write_funding(result: FundingResult, grants: pd.DataFrame, out_dir, *, inputs: list | None = None) -> dict:

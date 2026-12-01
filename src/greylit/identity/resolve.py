@@ -9,9 +9,12 @@ Pipeline:
    aligned to the document's author list by position, checked by surname;
    aligned rows gain an OpenAlex author ID, ORCID and institutions. When a
    document has no author list of its own, OpenAlex's list is used.
-3. **Persons**: authorships sharing any durable ID (ORCID, OpenAlex,
-   Scopus, Dimensions) are joined, transitively, into one person (so two
-   OpenAlex IDs for one ORCID collapse; a known OpenAlex failure mode).
+3. **Persons**: authorships sharing an ORCID are joined first; OpenAlex,
+   Scopus and Dimensions IDs then attach further authorships, transitively
+   (so two OpenAlex IDs for one ORCID collapse), but are never allowed to
+   join two people holding different ORCIDs. On the AIxBio data those
+   algorithmic IDs lumped distinct people with common names ("Xiang Wang",
+   "Ying Wang") together; refused links are flagged ``ambiguous_link``.
    Authorships with no durable ID are grouped only with others of the
    *exact same normalized name*, as ``id_basis = "name"`` persons, and are
    never merged into an ID-backed person automatically. Same-name pairs
@@ -193,12 +196,40 @@ def resolve_persons(authorships: pd.DataFrame, existing_persons: pd.DataFrame | 
     recs = a[["doc_id", "raw_name", "name_key", *ID_NAMESPACES]].to_dict("records")
 
     uf = _UnionFind()
+    # Pass 1: ORCIDs (self-asserted, the strongest evidence). ORCIDs listed
+    # together on one authorship ("A|B") are one person.
     for i, r in enumerate(recs):
-        ids = [(ns, str(r[ns])) for ns in ID_NAMESPACES if _present(r[ns])]
-        if ids:
-            for k in ids:
-                uf.union(("row", i), k)
-        else:
+        for v in _split_ids(r["orcid"]) if _present(r["orcid"]) else []:
+            uf.union(("row", i), ("orcid", v))
+    orcids_of: dict = {}  # cluster root -> set of ORCIDs in it
+    for i, r in enumerate(recs):
+        if _present(r["orcid"]):
+            orcids_of.setdefault(uf.find(("row", i)), set()).update(_split_ids(r["orcid"]))
+    # Pass 2: algorithmic author IDs (OpenAlex, Scopus, Dimensions) attach
+    # authorships, but never join two clusters holding different ORCIDs:
+    # those IDs sometimes lump distinct people (common names especially).
+    ambiguous: set[int] = set()
+    for ns in [n for n in ID_NAMESPACES if n != "orcid"]:
+        by_value: dict[str, list[int]] = {}
+        for i, r in enumerate(recs):
+            if _present(r[ns]):
+                for v in _split_ids(r[ns]):
+                    by_value.setdefault(v, []).append(i)
+        for rows_ in by_value.values():
+            first = rows_[0]
+            for j in rows_[1:]:
+                ra, rb = uf.find(("row", first)), uf.find(("row", j))
+                if ra == rb:
+                    continue
+                oa, ob = orcids_of.get(ra, set()), orcids_of.get(rb, set())
+                if oa and ob and not (oa & ob):
+                    ambiguous.update((first, j))
+                    continue
+                uf.union(("row", first), ("row", j))
+                orcids_of[uf.find(("row", first))] = oa | ob
+    for i, r in enumerate(recs):
+        has_id = any(_present(r[ns]) for ns in ID_NAMESPACES)
+        if not has_id:
             uf.union(("row", i), ("name", r["name_key"]) if r["name_key"] else ("anon", i))
     clusters: dict = {}
     for i in range(len(recs)):
@@ -219,7 +250,8 @@ def resolve_persons(authorships: pd.DataFrame, existing_persons: pd.DataFrame | 
     person_of_row = [None] * len(recs)
     used: set[str] = set()
     for root, rows in clusters.items():
-        ids = {ns: sorted({str(recs[i][ns]) for i in rows if _present(recs[i][ns])}) for ns in ID_NAMESPACES}
+        ids = {ns: sorted({v for i in rows if _present(recs[i][ns]) for v in _split_ids(recs[i][ns])})
+               for ns in ID_NAMESPACES}
         basis = next((ns for ns in ID_NAMESPACES if ids[ns]), "name")
         name_keys = Counter(recs[i]["name_key"] for i in rows if recs[i]["name_key"])
         names = Counter(recs[i]["raw_name"] for i in rows if recs[i]["raw_name"])
@@ -248,20 +280,47 @@ def resolve_persons(authorships: pd.DataFrame, existing_persons: pd.DataFrame | 
             "name_variants": "; ".join(sorted(names)),
             "n_authorships": len(rows),
             "n_docs": len({recs[i]["doc_id"] for i in rows}),
-            # Two ORCIDs in one person means some link chained two people
+            # ORCIDs that were never listed together on one authorship but
+            # ended up in one person mean some link chained two people
             # together (e.g. an OpenAlex author record with the wrong ORCID).
-            "id_conflict": len(ids["orcid"]) > 1,
+            # ORCIDs a source lists together ("A|B", one person registered
+            # twice) are not a conflict.
+            "id_conflict": _orcid_groups(recs[i]["orcid"] for i in rows) > 1,
+            # An algorithmic ID here also belongs to an authorship of a
+            # different ORCID holder; the link was refused, so check this one.
+            "ambiguous_link": any(i in ambiguous for i in rows),
         })
     a["person_id"] = person_of_row
     persons_df = pd.DataFrame(persons, columns=[
         "person_id", "display_name", "id_basis", *ID_NAMESPACES, "name_key", "name_variants",
-        "n_authorships", "n_docs", "id_conflict"])
+        "n_authorships", "n_docs", "id_conflict", "ambiguous_link"])
 
     # Same exact name, one side ID-backed and the other name-only: review list.
     named = persons_df[persons_df.id_basis == "name"][["person_id", "name_key", "display_name", "n_docs"]]
     backed = persons_df[persons_df.id_basis != "name"][["person_id", "name_key", "display_name", "id_basis", "n_docs"]]
     cand = named.merge(backed, on="name_key", suffixes=("_name_only", "_id_backed"))
     return a, persons_df, cand.reset_index(drop=True)
+
+
+def _split_ids(v) -> list[str]:
+    """One cell may hold several IDs a source attributes to one person
+    ("A|B"), each a link key."""
+    return [x for x in str(v).split("|") if x]
+
+
+def _orcid_groups(cells) -> int:
+    """Number of ORCID groups, where ORCIDs listed together on an
+    authorship belong to one group."""
+    uf = _UnionFind()
+    seen = set()
+    for c in cells:
+        if not _present(c):
+            continue
+        parts = _split_ids(c)
+        seen.update(parts)
+        for p in parts[1:]:
+            uf.union(parts[0], p)
+    return len({uf.find(x) for x in seen})
 
 
 def _present(v) -> bool:

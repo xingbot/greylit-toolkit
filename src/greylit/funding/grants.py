@@ -35,6 +35,7 @@ FUNDERS: dict[str, tuple[str, list[str]]] = {
     "ea_funds": ("EA Funds", ["ea funds", "long-term future fund", "long term future fund", "ltff",
                               "effective altruism funds"]),
     "good_ventures": ("Good Ventures", ["good ventures"]),
+    "cea": ("Centre for Effective Altruism", ["centre for effective altruism", "center for effective altruism"]),
     "fli": ("Future of Life Institute", ["future of life institute", "fli"]),
 }
 
@@ -53,6 +54,21 @@ def funder_key(label, extra_aliases: dict[str, str] | None = None) -> str | None
             if low == a or re.match(rf"^{re.escape(a)}\b", low):
                 return key
     return None
+
+
+def funders_in_text(text: str | None) -> list[str]:
+    """Funder keys named in free text (acknowledgments, funding statements).
+    Uses only aliases of 8+ characters: short labels ("OPP", "SFF", "FLI")
+    are too ambiguous in prose."""
+    if not text:
+        return []
+    found = []
+    for key, (_, aliases) in FUNDERS.items():
+        for a in aliases:
+            if len(a) >= 8 and re.search(rf"\b{re.escape(a)}\b", text, re.IGNORECASE):
+                found.append(key)
+                break
+    return found
 
 
 def funder_name(key: str | None) -> str | None:

@@ -143,15 +143,21 @@ def test_resolution_joins_by_ids_and_keeps_name_only_apart():
     assert any("carry a durable ID" in s for s in res.summary)
 
 
-def test_id_conflict_flagged():
+def test_algorithmic_id_never_joins_two_orcid_holders():
+    """An OpenAlex ID shared by two different ORCID holders (common-name
+    lumping) does not merge them; both are flagged ambiguous_link."""
     auth = pd.DataFrame([
         {"doc_id": "d1", "position": 1, "raw_name": "X", "name_key": "x", "orcid": "O1", "openalex": "A1",
          "scopus": None, "dimensions": None, "institutions": None, "id_source": "openalex"},
         {"doc_id": "d2", "position": 1, "raw_name": "Y", "name_key": "y", "orcid": "O2", "openalex": "A1",
          "scopus": None, "dimensions": None, "institutions": None, "id_source": "openalex"},
+        {"doc_id": "d3", "position": 1, "raw_name": "X", "name_key": "x", "orcid": None, "openalex": "A1",
+         "scopus": None, "dimensions": None, "institutions": None, "id_source": "openalex"},
     ])
-    _, persons, _ = resolve_persons(auth)
-    assert len(persons) == 1 and bool(persons.id_conflict.iloc[0])
+    out, persons, _ = resolve_persons(auth)
+    assert len(persons) == 2 and persons.ambiguous_link.all() and not persons.id_conflict.any()
+    # the ORCID-less authorship still attaches to one of them through A1
+    assert out.loc[2, "person_id"] in set(out.loc[[0, 1], "person_id"])
 
 
 def test_person_ids_stable_and_split_persons_get_new_ids():
@@ -207,3 +213,21 @@ def test_cli_authors(tmp_path, cmd_extra):
     first = pd.read_csv(tmp_path / "persons.csv").person_id.tolist()
     CliRunner().invoke(main, ["corpus", "authors", str(tmp_path), *cmd_extra])
     assert pd.read_csv(tmp_path / "persons.csv").person_id.tolist() == first
+
+
+def test_multi_orcid_authors_link_and_are_not_conflicts():
+    def row(doc, name, orcid, dim=None):
+        return {"doc_id": doc, "position": 1, "raw_name": name, "name_key": name_key(name), "orcid": orcid,
+                "openalex": None, "scopus": None, "dimensions": dim, "institutions": None, "id_source": None}
+    auth = pd.DataFrame([
+        row("d1", "Arif Saleh", "0000-0001-5127-8203|0000-0002-3283-7118"),  # Dimensions: one person, two ORCIDs
+        row("d2", "Arif Saleh", "0000-0002-3283-7118"),                      # another source lists only one
+        row("d3", "Other Person", "0000-0003-0000-0001", dim="ur.9"),
+        row("d4", "Other Person", "0000-0003-0000-0002", dim="ur.9"),        # never co-listed: kept apart
+    ])
+    out, persons, _ = resolve_persons(auth)
+    assert out[out.raw_name == "Arif Saleh"].person_id.nunique() == 1
+    arif = persons[persons.display_name == "Arif Saleh"].iloc[0]
+    assert arif.orcid == "0000-0001-5127-8203; 0000-0002-3283-7118" and not arif.id_conflict
+    others = persons[persons.display_name == "Other Person"]
+    assert len(others) == 2 and others.ambiguous_link.all()

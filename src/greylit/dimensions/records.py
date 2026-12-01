@@ -20,6 +20,7 @@ availability, which is what event-window analyses need.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 from greylit.corpus.adapters import SourceRecord
@@ -47,14 +48,17 @@ def _name(a: dict) -> str:
     return f"{first} {last}".strip() or (a.get("raw_name") or "").strip()
 
 
-def _orcid(v) -> str | None:
-    """The API returns ORCIDs as a list or a stringified list ("['0000-...']")."""
+def _orcids(v) -> list[str]:
+    """All ORCIDs on an author record. The API returns a list (sometimes
+    with several ORCIDs: one person, two registrations, merged by
+    Dimensions) or, in older payloads, a stringified list ("['0000-...']")."""
     if not v:
-        return None
+        return []
     if isinstance(v, list):
-        return v[0] if v else None
-    s = str(v).strip("[]'\" ")
-    return s if len(s) >= 15 else None
+        items = v
+    else:
+        items = re.findall(r"\d{4}-\d{4}-\d{4}-\d{3}[\dX]", str(v))
+    return sorted({str(x).strip() for x in items if str(x).strip()})
 
 
 def record_to_document(r: dict) -> Document:
@@ -64,8 +68,11 @@ def record_to_document(r: dict) -> Document:
         ids = {}
         if a.get("researcher_id"):
             ids["dimensions"] = a["researcher_id"]
-        if _orcid(a.get("orcid")):
-            ids["orcid"] = _orcid(a.get("orcid"))
+        orcids = _orcids(a.get("orcid"))
+        if orcids:
+            # several ORCIDs for one author are kept together ("A|B"):
+            # greylit.identity links on each and treats them as one person.
+            ids["orcid"] = "|".join(orcids)
         author_ids.append(ids)
         for aff in a.get("affiliations") or []:
             nm = aff.get("name") or aff.get("raw_affiliation")

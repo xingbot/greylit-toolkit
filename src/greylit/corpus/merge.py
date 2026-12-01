@@ -154,11 +154,19 @@ class CorpusBuilder:
                     self._field_src[d.doc_id][f] = src
                 self._index(d)
             self.provenance = [p.model_copy() for p in existing.provenance]
+        self._seeded_batches = {p.source_batch for p in self.provenance}
 
     # -- public ---------------------------------------------------------------
 
     def add(self, records: list[SourceRecord], source: str, source_batch: str) -> AddReport:
         report = AddReport(source=source, source_batch=source_batch)
+        # Re-ingesting a batch a previous build already holds (a rebuild with
+        # keep_ids_from) replaces that batch's provenance instead of
+        # appending a second copy of it.
+        if source_batch in self._seeded_batches:
+            self.provenance = [p for p in self.provenance
+                               if not (p.source == source and p.source_batch == source_batch)]
+            self._seeded_batches.discard(source_batch)
         for rec in records:
             report.n_records += 1
             doc = rec.document
