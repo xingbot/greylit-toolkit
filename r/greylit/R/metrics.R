@@ -91,7 +91,7 @@ detect_communities <- function(g, method = c("louvain", "leiden", "walktrap"),
   ug <- g
   if (igraph::is_directed(g)) {
     igraph::E(ug)$.w <- if (is.null(weights)) 1 else weights
-    ug <- igraph::as.undirected(ug, mode = "collapse", edge.attr.comb = list(.w = "sum", "ignore"))
+    ug <- .as_undirected(ug, mode = "collapse", edge.attr.comb = list(.w = "sum", "ignore"))
     weights <- igraph::E(ug)$.w
   }
 
@@ -189,4 +189,16 @@ prune_graph <- function(g, top_n = NULL, by = "degree", min_weight = NULL,
     pagerank = igraph::page_rank(g, weights = w)$vector,
     stop("Unknown metric or vertex attribute: '", by, "'.", call. = FALSE)
   )
+}
+
+# igraph 2.1 renamed as.undirected() to as_undirected() and deprecated the
+# old name; igraph < 2.1 only has the old one. Use whichever exists.
+.as_undirected <- function(...) {
+  ns <- asNamespace("igraph")
+  f <- if (exists("as_undirected", envir = ns, inherits = FALSE)) {
+    get("as_undirected", envir = ns)
+  } else {
+    get("as.undirected", envir = ns)
+  }
+  f(...)
 }
