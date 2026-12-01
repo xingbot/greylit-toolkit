@@ -33,6 +33,26 @@ src/greylit/
                        (institutional repositories, Scopus metadata only
                        without its reference lists, ...).
 
+  corpus/        The canonical document table (one row per distinct
+                 document, from any number of source exports) with stable
+                 doc_ids and a provenance table.
+      model.py        Document (lists for authors/affiliations/funders,
+                       generic named flags, every identifier) and
+                       ProvenanceRecord.
+      normalize.py    DOI/URL/title/date/name-list normalization and
+                       doc-type classification (preprint servers detected
+                       by DOI prefix and venue before trusting labels).
+      adapters.py     Scopus, Dimensions, PubMed, extraction log, and a
+                       column-mapped table adapter (Notion tracker defaults,
+                       config-driven flags).
+      merge.py        CorpusBuilder: matching (identifiers, then title+year,
+                       then blocked fuzzy title; DOI-conflict veto),
+                       priority-based field merging, stable IDs.
+      versions.py     Preprint -> published-version links.
+      io.py           documents / provenance / versions tables (Parquet +
+                       CSV).
+      config.py       `greylit corpus build CONFIG.yaml`.
+
   entities/      Fuzzy entity resolution for author/organization name
                  variants (rapidfuzz-based clustering), producing the
                  Person/Organization roll-ups.
@@ -137,3 +157,18 @@ than a new module for every possible literature database, and it's the
 pattern to follow if you want to add your own adapter for a source this
 package doesn't know about yet (a thin wrapper around `load_generic` is
 usually enough).
+
+**Why a canonical document table with provenance, rather than per-source
+sheets.** Parallel per-source sheets drift: a document present in one and
+absent from another goes unnoticed until someone compares them by hand.
+`greylit.corpus` merges every source into one table and keeps a provenance
+row per (document, source record), so coverage of any source, year or
+document type is a query rather than an audit. Document IDs are minted once
+and reused on rebuild (`keep_ids_from`), so tables keyed on them (citations,
+author panels, event links) survive re-ingestion and newly found DOIs.
+
+**Why fields are merged by source priority rather than unioned.** Two
+sources' author strings for the same paper ("Smith J" / "John Smith") would
+double-count people if unioned, so each list comes whole from the
+highest-priority source that has one. Flags are OR-ed (a document is
+"focus" if any source says so); identifiers are unioned.

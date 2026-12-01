@@ -4,6 +4,7 @@
     greylit extract-batch tracker.csv --out out.xlsx
     greylit merge --pubmed pubmed.csv --dimensions dimensions.xlsx \\
         --greylit out.xlsx --out corpus.xlsx --graph citations.graphml
+    greylit corpus build corpus.yaml
 
 Run `greylit COMMAND --help` for details on any command.
 """
@@ -234,6 +235,36 @@ def export_network(
         f"{len(edges)} edges"
     )
     for label, path in written.items():
+        click.echo(f"  {label}: {path}")
+
+
+
+@main.group()
+def corpus() -> None:
+    """Canonical document table: build it from source exports."""
+
+
+@corpus.command("build")
+@click.argument("config_path", type=click.Path(exists=True, dir_okay=False))
+def corpus_build(config_path: str) -> None:
+    """Build the canonical document table from a YAML/JSON corpus config.
+
+    Writes documents, provenance and versions tables to the config's
+    `output` directory, and prints what each source contributed. See
+    docs/examples/corpus.example.yaml.
+    """
+    from greylit.corpus import build_from_config
+
+    try:
+        res = build_from_config(config_path)
+    except (ValueError, KeyError, FileNotFoundError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    for r in res.reports:
+        methods = ", ".join(f"{k} {v}" for k, v in sorted(r.by_method.items(), key=lambda kv: -kv[1]))
+        click.echo(f"{r.source:15s} {r.source_batch:24s} {r.n_records:6d} records: "
+                   f"{r.n_new} new, {r.n_matched} matched ({methods})")
+    click.echo(f"{len(res.corpus.documents)} documents, {len(res.corpus.provenance)} provenance rows")
+    for label, path in res.written.items():
         click.echo(f"  {label}: {path}")
 
 

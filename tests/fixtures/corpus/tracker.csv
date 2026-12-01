@@ -1,0 +1,5 @@
+ID,Title,Year,Peer reviewed,Masthead Section,Source Title,DOI,Authors,BSAI Focus,Tags
+1,Toy Report on Example Risks | Example Institute,2023.0,No,White Paper,Example Institute,https://www.example.org/reports/toy-risks/?utm_source=x,"Ada Alpha, Bo Beta",Yes,"BSAI Mention, Policy"
+2,A Toy Journal Study of Things,2024.0,Yes,Article,Journal of Toys,https://doi.org/10.1000/TOY.2,"Cy Gamma, Di Delta",No,BSAI Mention
+3,Toy Magazine Piece,2022.0,No,Article,Example Magazine,https://magazine.example.com/toy-piece,Ed Epsilon,Yes,
+4,Toy Preprint on Models,2023.0,No,Preprint,arXiv,https://arxiv.org/abs/2301.00001v2,"Fa Zeta, Gi Eta",No,

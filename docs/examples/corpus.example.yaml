@@ -1,0 +1,55 @@
+# Corpus config for `greylit corpus build`.
+#
+# Shaped after the AIxBio project's sources; copy and adjust the paths,
+# batch labels and tracker columns for your own corpus. Relative paths
+# resolve against this file's directory. Sources are added in order.
+
+output: corpus/                  # documents / provenance / versions tables go here
+keep_ids_from: corpus/           # reuse doc_ids from the previous build (skipped if absent)
+
+# Field-level precedence when sources disagree (see greylit/corpus/merge.py).
+priority: [tracker, scopus, dimensions, pubmed, extraction_log]
+
+# Fuzzy title matching, as a last resort within year +/- 1 (rapidfuzz
+# token-sort ratio, 0-100). null turns it off.
+fuzzy_title_threshold: 95
+
+sources:
+  # The Notion literature tracker: the corpus's own list of documents, and
+  # the source of the study-specific flags.
+  - adapter: tracker
+    path: exports/tracker_2026-11-30.csv
+    source_batch: notion_2026-11-30
+    options:
+      # Override any default column name (see TRACKER_DEFAULT_COLUMNS in
+      # greylit/corpus/adapters.py); the defaults already fit an export with
+      # ID / Title / Year / Peer reviewed / Masthead Section / Source Title /
+      # DOI / Authors columns.
+      columns:
+        type: Masthead Section
+      # Study-specific boolean labels. Either a yes/no (checkbox) column, or
+      # a multi-select column plus the option to look for. The column names
+      # below are placeholders: use your tracker's actual ones.
+      flags:
+        bsai_focus: BSAI Focus
+        bsai_mention: {column: Tags, value: BSAI Mention}
+      # Authors are "First Last, First Last"; use ";" for "Last, First; ..."
+      author_sep: null
+
+  - adapter: scopus
+    path: exports/aixbio_bib.csv
+    source_batch: scopus_2026-03
+
+  - adapter: dimensions
+    path: exports/dimensions_followup_2026-03.csv
+    source_batch: dimensions_2026-03
+
+  - adapter: pubmed
+    path: exports/pubmed_2025.csv
+    source_batch: pubmed_2025
+
+  # Grey-literature extraction log; rows carrying the tracker's ID column
+  # join to tracker rows exactly.
+  - adapter: extraction_log
+    path: exports/greylit_extraction_log.csv
+    source_batch: greylit_extraction_2026-12

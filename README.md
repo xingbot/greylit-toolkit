@@ -29,6 +29,11 @@ method validated by hand across dozens of real documents (see
   exports, Scopus exports (including per-document cited-reference lists —
   see `load_scopus_export`), and this package's own extraction output into
   one shared schema.
+- **`greylit.corpus`** — one canonical document table (stable IDs, lists of
+  authors/affiliations/funders, study-specific flags, document type) built
+  from any mix of Scopus, Dimensions, PubMed, extraction-log and tracker
+  exports, with a provenance table recording which source holds which
+  document. Driven by a YAML config: `greylit corpus build corpus.yaml`.
 - **`greylit.entities`** — fuzzy entity resolution for author/organization
   name variants, producing resolved `people`/`orgs` roll-ups.
 - **`greylit.network`** — citation and cocitation graph construction
@@ -90,6 +95,19 @@ greylit extract-batch tracker.csv --out all_citations.xlsx
 A document that fails (blocked, scanned PDF, network error) doesn't stop the
 batch — it's logged with a status and a note, and extraction continues with
 the next document.
+
+## Building the canonical document table
+
+```bash
+greylit corpus build corpus.yaml
+```
+
+`corpus.yaml` lists the source exports, each with an adapter and a batch
+label (see [`docs/examples/corpus.example.yaml`](docs/examples/corpus.example.yaml)).
+The output directory gets `documents` (one row per distinct document),
+`provenance` (one row per source record, with how it was matched) and
+`versions` (preprint/published pairs). Rebuilding with `keep_ids_from`
+pointing at the previous output keeps every document's ID.
 
 ## Merging into a corpus
 
