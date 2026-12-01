@@ -166,21 +166,9 @@ cocitation_analysis <- function(edges, vertices = NULL,
     .author_cocitation_from_cites(cites, min_weight, used_min, normalize, keep_isolates = FALSE)
   }
 
-  # -- scale safety: edges -----------------------------------------------------
-  used_min_weight <- as.integer(min_weight)
-  if (igraph::ecount(g) > max_edges) {
-    w <- igraph::edge_attr(g, "weight")
-    used_min_weight <- .auto_min_citations(w, min_weight, max_edges)
-    n_before <- igraph::vcount(g)
-    g <- igraph::delete_edges(g, which(w < used_min_weight))
-    g <- igraph::delete_vertices(g, which(igraph::degree(g) == 0))
-    if (!quiet) message(sprintf(
-      "Cocitation (%s): %s edges exceeds max_edges = %s; using min_weight = %d (%s edges; %s nodes left with no edges were dropped).",
-      level, format(length(w), big.mark = ","), format(max_edges, big.mark = ","),
-      used_min_weight, format(igraph::ecount(g), big.mark = ","),
-      format(n_before - igraph::vcount(g), big.mark = ",")
-    ))
-  }
+  capped <- .cap_edges(g, min_weight, max_edges, sprintf("Cocitation (%s)", level), quiet)
+  g <- capped$graph
+  used_min_weight <- capped$min_weight
 
   weight_attr <- if (normalize == "none") "weight" else "strength"
   g <- add_metrics(g,
@@ -190,6 +178,26 @@ cocitation_analysis <- function(edges, vertices = NULL,
   )
 
   list(graph = g, min_citations = used_min, min_weight = used_min_weight)
+}
+
+# If g has more than max_edges edges, raise the edge-weight threshold to the
+# smallest value that fits and drop vertices left with no edges.
+.cap_edges <- function(g, min_weight, max_edges, what, quiet = FALSE) {
+  used <- as.integer(min_weight)
+  if (igraph::ecount(g) > max_edges) {
+    w <- igraph::edge_attr(g, "weight")
+    used <- .auto_min_citations(w, min_weight, max_edges)
+    n_before <- igraph::vcount(g)
+    g <- igraph::delete_edges(g, which(w < used))
+    g <- igraph::delete_vertices(g, which(igraph::degree(g) == 0))
+    if (!quiet) message(sprintf(
+      "%s: %s edges exceeds max_edges = %s; using min_weight = %d (%s edges; %s nodes left with no edges were dropped).",
+      what, format(length(w), big.mark = ","), format(max_edges, big.mark = ","),
+      used, format(igraph::ecount(g), big.mark = ","),
+      format(n_before - igraph::vcount(g), big.mark = ",")
+    ))
+  }
+  list(graph = g, min_weight = used)
 }
 
 # Smallest threshold >= requested that leaves at most max_nodes items.

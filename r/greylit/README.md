@@ -134,7 +134,8 @@ write_gephi_graphml(period_graph(trend, "2015–2019"), "cocitation_2015_2019.gr
   Labels are computed once across all windows, so a work keeps the same
   label throughout.
 - Clusters in consecutive windows are matched by Jaccard similarity over
-  the nodes present in both windows, so a front that keeps its core while
+  the nodes present in both windows (reported as `similarity` in
+  `$transitions`), so a front that keeps its core while
   gaining newly cited works still counts as continuing. Matches at
   `match_threshold` (0.3) or above are classified as continue / split /
   merge; unmatched clusters emerge or dissolve.
@@ -142,6 +143,46 @@ write_gephi_graphml(period_graph(trend, "2015–2019"), "cocitation_2015_2019.gr
   plot. On a split the best-matching child continues the lineage; on a
   merge the best-matching parent's lineage continues.
 - `level = "authors"` works the same way.
+
+### Coupling and co-authorship over time
+
+```r
+fronts <- coupling_over_time(tables$edges, tables$vertices, window = 5)
+teams  <- coauthorship_over_time(tables$vertices, window = 5)
+plot(fronts)                        # same flow / panels plots as cocitation
+fronts$clusters$top_references      # what each front builds on, per window
+fronts$profiles                     # full reference profile per cluster and window
+```
+
+- Coupling nodes are citing documents, and each document belongs to one
+  window, so with non-overlapping windows no node recurs. Clusters are
+  matched across windows by **reference profile** instead: cosine
+  similarity of how over-represented each reference is in the cluster
+  compared with the whole window. A reference everyone cites has weight 0.
+  Fronts and lineages are named after their most distinctive references.
+- References cited by more than 10% of a window's documents (and by more
+  than 50 documents) are left out of the coupling links
+  (`max_citing_share`). They link nearly every pair, so they carry no
+  front-specific signal and make the network quadratically dense. They
+  still count in the profiles.
+- Co-authorship matches clusters by shared authors, like cocitation.
+
+### Guarding against artifact clusters (all three over-time analyses)
+
+Community detection always returns clusters, even on data with no real
+structure. Each window is therefore rebuilt once from shuffled data (who
+cites what, or who writes with whom, reassigned at random with every count
+kept), and its modularity is compared with the observed one. Windows whose
+`modularity_excess` is below `min_modularity_excess` (0.1) keep their
+clusters in the tables, but those clusters aren't tracked, and a message
+names the windows. A fixed modularity cutoff can't do this: large sparse
+random networks reach Q of 0.2 or more. On synthetic data, random citing
+gives an excess near 0, and every random window is flagged across all three
+analyses at 800,000 references; planted fronts give +0.27 to +0.45.
+`null_model = FALSE` skips the shuffle (about half the run time).
+
+Timings at 20,000 documents / 800,000 references, five windows, null model
+on: cocitation 32 s, coupling 48 s, co-authorship 3 s.
 
 ### Metrics, pruning, styling, plotting
 

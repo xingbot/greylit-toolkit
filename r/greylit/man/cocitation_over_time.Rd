@@ -15,6 +15,8 @@ cocitation_over_time(
   year_range = NULL,
   match_threshold = 0.3,
   min_cluster_size = 3,
+  min_modularity_excess = 0.1,
+  null_model = TRUE,
   author_scope = c("first", "all"),
   min_citations = 2,
   min_weight = 1,
@@ -57,6 +59,23 @@ consecutive windows to be considered the same front.}
 
 \item{min_cluster_size}{Clusters smaller than this are not tracked.}
 
+\item{null_model, min_modularity_excess}{Guard against tracking clusters
+that are artifacts. With \code{null_model = TRUE} (default), each window is
+rebuilt once from shuffled data (citing documents and cited works
+reassigned at random, every document's reference count and every
+work's citation count kept; for co-authorship, authors reassigned to
+documents) and its modularity recorded as \code{modularity_null}. A window
+whose \code{modularity_excess} (observed minus null) is below
+\code{min_modularity_excess} (default \code{0.1}) has no cluster structure beyond
+what its size and degree distribution produce by chance: its clusters
+stay in the tables but are not tracked, and a message names it. A raw
+modularity cutoff can't do this job, because large sparse random
+networks reach Q of 0.2 or more. For reference, on synthetic data
+random citing gives an excess near 0 and clearly separated fronts
++0.3 or more. The null model roughly doubles run time;
+\code{null_model = FALSE} compares raw modularity against the threshold
+instead. \code{-Inf} tracks everything.}
+
 \item{author_scope}{For \code{level = "authors"}: \code{"first"} or \code{"all"}; see
 \code{\link[=build_author_cocitation_graph]{build_author_cocitation_graph()}}.}
 
@@ -81,12 +100,11 @@ works.}
 \item{seed}{Seed for community detection.}
 }
 \value{
-An object of class \code{greylit_cocitation_time}, a list of
-\code{data.table}s:
+An object of class \code{c("greylit_cocitation_time", "greylit_network_time")}, a list of \code{data.table}s:
 \itemize{
 \item \code{periods}: one row per window (\code{period}, \code{label}, \code{start}, \code{end},
-\code{n_citing_docs}, \code{n_nodes}, \code{n_edges}, \code{n_clusters}, and the
-\code{min_citations}/\code{min_weight} actually used);
+\code{n_docs} (citing documents), \code{n_nodes}, \code{n_edges}, \code{n_clusters}, and
+the \code{min_citations}/\code{min_weight} actually used);
 \item \code{nodes}: one row per node per window (\code{period}, \code{key}, \code{label},
 \code{n_citations}, \code{community}, \code{lineage}, \code{degree}, \code{strength},
 \code{pagerank});
@@ -96,15 +114,19 @@ An object of class \code{greylit_cocitation_time}, a list of
 \code{lineage}, \code{n_nodes}, \code{total_citations}, \code{top_members}, \code{event});
 \item \code{transitions}: matched cluster pairs between consecutive windows
 (\code{from_period}, \code{from_community}, \code{to_period}, \code{to_community},
-\code{n_shared}, \code{jaccard}, \code{kind}, \code{from_lineage}, \code{to_lineage});
+\code{n_shared}, \code{similarity} (the Jaccard value), \code{kind},
+\code{from_lineage}, \code{to_lineage}; \code{a_width}/\code{b_width} are ribbon widths
+for the flow plot);
 \item \code{lineages}: one row per lineage (\code{lineage}, \code{name}, \code{first_period},
 \code{last_period}, \code{n_periods}, \code{peak_nodes}, \code{top_members});
 \item \code{params}: settings used.
 }
 
 \code{plot()} draws a flow diagram of lineages over time (\code{type = "flow"}) or
-one network panel per window on a shared layout (\code{type = "panels"});
-\code{\link[=period_graph]{period_graph()}} returns one window as a styled \code{igraph}.
+one network panel per window on a shared layout (\code{type = "panels"};
+see \code{\link[=plot.greylit_network_time]{plot.greylit_network_time()}}); \code{\link[=period_graph]{period_graph()}} returns one window
+as a styled \code{igraph}. See also \code{\link[=coupling_over_time]{coupling_over_time()}} and
+\code{\link[=coauthorship_over_time]{coauthorship_over_time()}}, which share this machinery.
 }
 \description{
 Runs \code{\link[=cocitation_analysis]{cocitation_analysis()}}'s pipeline separately for each time window

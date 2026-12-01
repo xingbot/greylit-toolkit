@@ -57,7 +57,7 @@ test_that("cocitation_over_time finds continue, split, and emerge", {
   tr_b <- res$transitions[from_community == comm_of(1, "b1")]
   expect_equal(nrow(tr_b), 2)
   expect_true(all(tr_b$kind == "split"))
-  expect_equal(tr_b$jaccard, c(0.5, 0.5))
+  expect_equal(tr_b$similarity, c(0.5, 0.5))
   # one child continues B's lineage, the other starts a new one
   expect_equal(sum(c(lin_of(2, "b1"), lin_of(2, "b3")) == lin_of(1, "b1")), 1)
   # C emerges
@@ -76,13 +76,13 @@ test_that("citing documents without a year are reported and dropped", {
   v <- tverts
   v$year[v$key == "wa1"] <- NA
   expect_message(run_v <- cocitation_over_time(tedges, v, window = 2, min_citations = 1),
-                 "1 of 18 citing documents")
-  expect_equal(run_v$params$citing_docs_without_year, 1L)
+                 "1 of 18 citing docs")
+  expect_equal(run_v$params$units_without_year, 1L)
 })
 
 test_that("cocitation_over_time validates inputs", {
   expect_error(cocitation_over_time(tedges, tverts[, c("key", "title")]), "year")
-  expect_error(cocitation_over_time(tedges, tverts, year_range = c(1800, 1801)), "No citations")
+  expect_error(cocitation_over_time(tedges, tverts, year_range = c(1800, 1801)), "with a year in range")
 })
 
 test_that("author level runs over time", {
