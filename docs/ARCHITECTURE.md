@@ -79,6 +79,16 @@ src/greylit/
                  groups, verification, same-as links, document refs),
                  roster linkage per event, pre/post analysis windows.
 
+  dimensions/    Dimensions Analytics API.
+      client.py       Auth (key -> JWT token, refresh), 30 req/min pacing,
+                       retries, limit/skip paging with hyper-authorship
+                       recovery, resumable page cache.
+      pull.py         YAML-defined pulls (DOIs, researcher IDs, raw DSL);
+                       researcher-ID obsolescence check.
+      records.py      API records -> corpus Documents (researcher IDs,
+                       ORCIDs, funders, grant IDs, de-padded dates);
+                       `dimensions_api` corpus adapter.
+
   entities/      Fuzzy entity resolution for author/organization name
                  variants (rapidfuzz-based clustering), producing the
                  Person/Organization roll-ups.

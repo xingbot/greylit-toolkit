@@ -392,9 +392,17 @@ def _flag_value(row: pd.Series, spec, name: str) -> bool:
     return b
 
 
+def _dimensions_api(path, **kw):
+    # Lazy import: greylit.dimensions imports from greylit.corpus.
+    from greylit.dimensions.records import from_dimensions_api
+
+    return from_dimensions_api(path, **kw)
+
+
 ADAPTERS = {
     "scopus": from_scopus,
     "dimensions": from_dimensions,
+    "dimensions_api": _dimensions_api,
     "pubmed": from_pubmed,
     "extraction_log": from_extraction_log,
     "tracker": from_table,

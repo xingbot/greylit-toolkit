@@ -473,5 +473,43 @@ def events_build(events_path, roster_path, corpus_dir, buffer_months, out_dir) -
     click.echo(f"  events: {out / 'events.csv'}\n  windows: {out / 'event_windows.csv'}")
 
 
+
+@main.group()
+def dimensions() -> None:
+    """Dimensions Analytics API pulls (key from DIMENSIONS_KEY or ~/.dimensions/dsl.ini)."""
+
+
+@dimensions.command("pull")
+@click.argument("config_path", type=click.Path(exists=True, dir_okay=False))
+def dimensions_pull(config_path: str) -> None:
+    """Run every pull in a Dimensions pull config, writing <name>.jsonl and
+    <name>.meta.json per pull. Add the JSONL to a corpus config with
+    `adapter: dimensions_api`."""
+    from greylit.dimensions import DimensionsError, run_pulls
+
+    try:
+        results = run_pulls(config_path)
+    except DimensionsError as exc:
+        raise click.ClickException(str(exc)) from exc
+    for name, meta in results.items():
+        click.echo(f"{name:28s} {meta['records']:7d} records  ({len(meta['queries'])} queries)")
+
+
+@dimensions.command("check-researchers")
+@click.argument("authorships_csv", type=click.Path(exists=True, dir_okay=False))
+@click.option("--out", "out_path", required=True, type=click.Path(), help="CSV of id, obsolete, redirect.")
+def dimensions_check_researchers(authorships_csv: str, out_path: str) -> None:
+    """Check stored Dimensions researcher IDs for obsolescence, redirects and splits."""
+    from greylit.dimensions import DimensionsClient, DimensionsError, check_researchers
+
+    ids = [x for v in pd.read_csv(authorships_csv, dtype=str)["dimensions"].dropna() for x in v.split("; ")]
+    try:
+        res = check_researchers(DimensionsClient(), ids)
+    except DimensionsError as exc:
+        raise click.ClickException(str(exc)) from exc
+    res.to_csv(out_path, index=False)
+    click.echo(f"{len(res)} researcher IDs checked; {int(res.obsolete.sum())} obsolete -> {out_path}")
+
+
 if __name__ == "__main__":
     sys.exit(main())

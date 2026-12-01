@@ -1,0 +1,29 @@
+# Dimensions pull config for `greylit dimensions pull` (see greylit/dimensions/pull.py).
+#
+# The API key is NOT set here: export DIMENSIONS_KEY, or put it in
+# ~/.dimensions/dsl.ini ([instance.live] url=... key=...) on the machine
+# that runs the pull. Each pull writes <output>/<name>.jsonl (raw records)
+# and <name>.meta.json (exact queries, count, timestamp). Add a pull's
+# JSONL to a corpus config with `adapter: dimensions_api`.
+
+output: dimensions/
+cache: dimensions/.cache          # resumable: re-running skips pages already fetched
+
+pulls:
+  # 1. Enrich the corpus's own documents (funders, grant IDs, researcher IDs).
+  - name: corpus_by_doi
+    dois_from_corpus: corpus/
+
+  # 2. Treated cohort: full publication histories of corpus authors with a
+  #    Dimensions researcher ID (from `greylit corpus authors`).
+  - name: treated_histories
+    researchers_from: corpus/authorships.csv
+    researcher_column: dimensions
+    years: [2016, 2025]
+
+  # 3. Control population (memo section D): biosecurity-adjacent venues.
+  #    Raw DSL filter; entity filters are most reliable on IDs
+  #    (journal.id = "jour.XXXXXXX") rather than titles, so replace the
+  #    titles with journal IDs after a first look.
+  - name: control_venues
+    where: 'journal.title in ["Health Security", "Biosecurity and Bioterrorism"] and year in [2016:2025]'

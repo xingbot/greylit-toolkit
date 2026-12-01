@@ -42,6 +42,9 @@ method validated by hand across dozens of real documents (see
   `greylit funding build`.
 - **`greylit.events`** — candidate shock dates as versioned YAML, linked to
   the funded-network roster, with analysis windows: `greylit events build`.
+- **`greylit.dimensions`** — Dimensions Analytics API client and
+  config-driven pulls (corpus enrichment, author histories, control
+  populations): `greylit dimensions pull`.
 - **`greylit.entities`** — fuzzy entity resolution for author/organization
   name variants, producing resolved `people`/`orgs` roll-ups.
 - **`greylit.network`** — citation and cocitation graph construction
@@ -192,6 +195,26 @@ roster and how many were funded before the event
 (`author_in_funded_network`; "unknown" when no people are listed), and
 writes analysis windows with a publication-lag buffer. Undated, unverified
 and duplicate events are excluded from windows and listed.
+
+### Dimensions API
+
+```bash
+export DIMENSIONS_KEY=...            # or ~/.dimensions/dsl.ini, as dimcli uses
+greylit dimensions pull dimensions.yaml
+greylit dimensions check-researchers corpus/authorships.csv --out researcher_status.csv
+```
+
+A client for the Dimensions Analytics API (key -> two-hour token, refreshed
+automatically; paced to the documented 30 requests per minute; retries;
+paging that recovers records Dimensions drops for hyper-authorship; an
+on-disk cache so interrupted pulls resume). Pulls are named queries in a
+YAML file (see [`docs/examples/dimensions.example.yaml`](docs/examples/dimensions.example.yaml)):
+DOIs (or a corpus's DOIs), researcher IDs (or a corpus's authorships), or a
+raw DSL filter such as a set of venues for a control population. Each pull
+writes JSONL plus the exact queries it ran; add the JSONL to a corpus with
+`adapter: dimensions_api`, which keeps per-author researcher IDs and
+ORCIDs, structured affiliations, funders, grant IDs and funding text, and
+undoes Dimensions' padding of incomplete dates.
 
 ## Merging into a corpus
 
