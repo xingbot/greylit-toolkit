@@ -101,13 +101,15 @@ def build_funding_network(grants: pd.DataFrame, affiliations: pd.DataFrame, *,
                           corpus: Corpus | None = None, aliases: dict[str, str] | None = None,
                           focus_areas: list[str] | None = None, funders: list[str] | None = None,
                           include_institution_wide: bool = False, include_parent: bool = False,
-                          as_of: str | None = None) -> FundingResult:
+                          as_of: str | None = None, institution_wide: list[str] | None = None) -> FundingResult:
     """Link people to funders through their affiliations.
 
     ``focus_areas`` / ``funders`` restrict which grants count (e.g. only
     biosecurity and AI-risk focus areas). ``as_of`` (ISO date) drops grants
     dated after it, for a roster frozen at a pre-event cutoff (the memo's
-    "frozen at end-of-2022" network)."""
+    "frozen at end-of-2022" network). ``institution_wide`` names further
+    recipients to treat as institution-wide (a judgment call for large
+    multi-programme organizations such as big think tanks)."""
     g = grants.copy()
     if focus_areas:
         g = g[g.focus_area.isin(focus_areas)]
@@ -118,6 +120,10 @@ def build_funding_network(grants: pd.DataFrame, affiliations: pd.DataFrame, *,
 
     matcher = OrgMatcher(g.recipient.unique(), aliases=aliases)
     org_matches = matcher.match_table(affiliations.affiliation.unique())
+    if institution_wide:
+        broad = {org_key(x) for x in institution_wide}
+        org_matches["institution_wide"] = org_matches.institution_wide | org_matches.matched_org.map(
+            lambda o: org_key(o) in broad)
 
     # Grants per recipient, with multi-organization recipient cells expanded.
     g_exp = g.assign(recipient_one=g.recipient.map(lambda r: split_recipients(r, matcher.known))).explode(
@@ -146,6 +152,7 @@ def build_funding_network(grants: pd.DataFrame, affiliations: pd.DataFrame, *,
     doc_funding = _doc_funding(corpus) if corpus is not None else None
 
     params = {"focus_areas": focus_areas, "funders": funders, "as_of": as_of,
+              "institution_wide": institution_wide,
               "include_institution_wide": include_institution_wide, "include_parent": include_parent}
     n_people = affiliations.person_key.nunique()
     n_undated = int(g.date.isna().sum())

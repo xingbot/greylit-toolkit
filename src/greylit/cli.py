@@ -376,9 +376,12 @@ def funding() -> None:
 @click.option("--as-of", default=None, help="Ignore grants dated after this ISO date (a frozen pre-event roster).")
 @click.option("--include-institution-wide", is_flag=True,
               help="Let grants to whole universities etc. place every affiliate in the roster.")
+@click.option("--institution-wide", "extra_broad", multiple=True,
+              help="Treat this recipient as institution-wide too (repeatable), e.g. a large think tank "
+                   "whose grants should not place every staff member in the roster.")
 @click.option("--out", "out_dir", required=True, type=click.Path(), help="Output directory.")
 def funding_build(grants_specs, grants_source, people_spec, corpus_dir, aliases_path, focus_areas, funders,
-                  as_of, include_institution_wide, out_dir) -> None:
+                  as_of, include_institution_wide, extra_broad, out_dir) -> None:
     """Build person <-> funder <-> date <-> amount links and the funded-network roster."""
     from pathlib import Path
 
@@ -413,7 +416,8 @@ def funding_build(grants_specs, grants_source, people_spec, corpus_dir, aliases_
     aliases = yaml.safe_load(Path(aliases_path).read_text()) if aliases_path else None
     res = build_funding_network(grants, pd.concat(aff_tables, ignore_index=True), corpus=corpus, aliases=aliases,
                                 focus_areas=list(focus_areas) or None, funders=list(funders) or None,
-                                as_of=as_of, include_institution_wide=include_institution_wide)
+                                as_of=as_of, include_institution_wide=include_institution_wide,
+                                institution_wide=list(extra_broad) or None)
     for line in res.summary:
         click.echo(line)
     inputs = [_file_sheet(s)[0] for s in grants_specs] + ([_file_sheet(people_spec)[0]] if people_spec else [])

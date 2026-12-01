@@ -169,3 +169,9 @@ def test_cli_funding_build(tmp_path):
     assert roster.in_roster.sum() == 5
     bad = CliRunner().invoke(main, ["funding", "build", "--grants", str(FX / "grants.csv"), "--out", str(tmp_path)])
     assert bad.exit_code != 0 and "--people" in bad.output
+
+
+def test_extra_institution_wide_recipients(grants, affs):
+    res = build_funding_network(grants, affs, institution_wide=["Toy Center for Biosecurity"])
+    assert not roster_row(res, "Ada Alpha").in_roster
+    assert res.params["institution_wide"] == ["Toy Center for Biosecurity"]
