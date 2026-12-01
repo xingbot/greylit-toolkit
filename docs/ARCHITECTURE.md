@@ -75,6 +75,10 @@ src/greylit/
                        with funded_since; document funder acknowledgments;
                        pre-registration record.
 
+  events.py      Event / trigger registry: YAML events (tiers, compound
+                 groups, verification, same-as links, document refs),
+                 roster linkage per event, pre/post analysis windows.
+
   entities/      Fuzzy entity resolution for author/organization name
                  variants (rapidfuzz-based clustering), producing the
                  Person/Organization roll-ups.

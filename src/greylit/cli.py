@@ -425,5 +425,53 @@ def funding_build(grants_specs, grants_source, people_spec, corpus_dir, aliases_
         click.echo(f"  {label}: {path}")
 
 
+
+@main.group()
+def events() -> None:
+    """Event / trigger registry."""
+
+
+@events.command("build")
+@click.argument("events_path", type=click.Path(exists=True, dir_okay=False))
+@click.option("--roster", "roster_path", default=None, type=click.Path(exists=True),
+              help="funded_roster.csv from `greylit funding build`.")
+@click.option("--corpus", "corpus_dir", default=None, type=click.Path(exists=True, file_okay=False),
+              help="Corpus directory, to fill event people from their documents' authors.")
+@click.option("--buffer-months", default=6, show_default=True,
+              help="Publication-lag buffer added to each window's start (memo: 6-8 months).")
+@click.option("--out", "out_dir", required=True, type=click.Path(), help="Output directory.")
+def events_build(events_path, roster_path, corpus_dir, buffer_months, out_dir) -> None:
+    """Validate an events YAML, link each event's people to the funded-network
+    roster, and write events.csv and event_windows.csv."""
+    from pathlib import Path
+
+    from greylit.corpus import read_corpus
+    from greylit.events import event_windows, link_events, load_events
+
+    try:
+        ev = load_events(events_path)
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+    roster = pd.read_csv(roster_path) if roster_path else None
+    linked = link_events(ev, roster, read_corpus(corpus_dir) if corpus_dir else None)
+    windows = event_windows(ev, buffer_months=buffer_months)
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    flat = linked.copy()
+    for c in ("people", "documents", "sources", "all_people", "roster_people", "documents_not_in_corpus"):
+        flat[c] = flat[c].map(lambda v: "; ".join(map(str, v)) if isinstance(v, list) else v)
+    flat.to_csv(out / "events.csv", index=False)
+    windows.assign(members=windows.members.map("; ".join)).to_csv(out / "event_windows.csv", index=False)
+    for e in linked.to_dict("records"):
+        status = {True: "IN funded network", False: "not in network", None: "unknown (no people)"}[
+            e["author_in_funded_network"]]
+        date = e["date"] if isinstance(e["date"], str) else "NO DATE"
+        click.echo(f"{e['id'][:40]:40s} {date:12s} {e['tier']:9s} "
+                   f"{e['n_in_roster']}/{e['n_people']} people on roster  [{status}]")
+    if windows.attrs.get("excluded"):
+        click.echo(f"Excluded from windows (undated / unverified / duplicate): {', '.join(windows.attrs['excluded'])}")
+    click.echo(f"  events: {out / 'events.csv'}\n  windows: {out / 'event_windows.csv'}")
+
+
 if __name__ == "__main__":
     sys.exit(main())

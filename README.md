@@ -40,6 +40,8 @@ method validated by hand across dozens of real documents (see
 - **`greylit.funding`** — grants -> organizations -> people, with dates and
   amounts, and a pre-registrable funded-network roster:
   `greylit funding build`.
+- **`greylit.events`** — candidate shock dates as versioned YAML, linked to
+  the funded-network roster, with analysis windows: `greylit events build`.
 - **`greylit.entities`** — fuzzy entity resolution for author/organization
   name variants, producing resolved `people`/`orgs` roll-ups.
 - **`greylit.network`** — citation and cocitation graph construction
@@ -173,6 +175,23 @@ of the roster by default; `--institution-wide NAME` marks further broad
 recipients. Set `--focus-area` for a study, or a global-health donation
 counts as membership. `--as-of DATE` freezes the roster at a pre-event
 cutoff.
+
+### Event / trigger registry
+
+```bash
+greylit events build events.yaml --roster funding/funded_roster.csv --corpus corpus/ --out events/
+```
+
+Candidate shock dates live in a YAML file (see
+[`docs/examples/events.example.yaml`](docs/examples/events.example.yaml)):
+date and precision, tier (primary / secondary / placebo / reversal /
+candidate), compound-window groups, verification status, host, people, and
+document references whose authors are filled in from the corpus. For each
+event the build reports how many of its people are on the funded-network
+roster and how many were funded before the event
+(`author_in_funded_network`; "unknown" when no people are listed), and
+writes analysis windows with a publication-lag buffer. Undated, unverified
+and duplicate events are excluded from windows and listed.
 
 ## Merging into a corpus
 
