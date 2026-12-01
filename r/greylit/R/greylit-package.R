@@ -13,6 +13,7 @@ NULL
 utils::globalVariables(c(
   "source_key", "target_key", "key", "title", "n", "n_citing_docs",
   "a", "b", "i.a", "x.b", "g", "i", "id", "gsize", "weight", "strength",
-  "doc", "author", "kind",
+  "doc", "author", "kind", "position", "norm", "i.display", "n_works",
+  "n_citations", "community", "item",
   "x", "y", "size", "label", "width", "color", ".group", ".value"
 ))

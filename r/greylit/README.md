@@ -59,6 +59,7 @@ igraph::degree(cg) |> sort(decreasing = TRUE) |> head()
 |---|---|---|
 | `build_citation_graph()` | all works | directed, one edge per citation |
 | `build_cocitation_graph()` | cited works | # documents citing both |
+| `build_author_cocitation_graph()` | cited authors | # documents citing work by both |
 | `build_coupling_graph()` | citing documents | # references shared |
 | `build_coauthor_graph()` | authors | # documents co-authored |
 
@@ -75,6 +76,41 @@ non-equi self-join on integer-coded keys) and the same scale controls:
 Timings on a synthetic corpus of 20,000 documents / 800,000 references
 (single core): cocitation over every cited work, 12 s (10.9M edges); with
 `min_citations = 20`, 1.5 s; bibliographic coupling, 3 s.
+
+### Cocitation analysis (documents and authors)
+
+`cocitation_analysis()` runs the whole pipeline in one call: build, metrics
+and communities on the full network, prune for display, style.
+
+```r
+docs    <- cocitation_analysis(tables$edges, tables$vertices, level = "documents")
+authors <- cocitation_analysis(tables$edges, tables$vertices, level = "authors")
+
+docs                     # summary: network size, thresholds used, clusters + top members
+plot(authors)            # legend names each cluster after its most-cited members
+docs$nodes               # every node: label, n_citations, community, degree, strength, pagerank, ...
+docs$clusters            # one row per cluster: size, total citations, top members
+docs$edges               # full edge list (weight, strength)
+write_gephi_graphml(docs$graph, "doc_cocitation.graphml", layout = "fr")
+```
+
+- `level = "documents"`: cited works linked when one document cites both.
+- `level = "authors"`: cited authors linked when one document cites work by
+  both (`build_author_cocitation_graph()`). `author_scope = "first"`
+  (default) counts each cited work under its first author, which holds up
+  against "et al."-truncated reference lists; `"all"` uses every listed
+  author. Spellings that differ only in case, periods, commas or spacing are
+  merged (`merge_variants`), and `aliases` handles the rest. Cited works
+  with no author text are left out, with a message giving the count; Scopus
+  reference strings are the usual case.
+- Defaults: `min_citations = 2`, `normalize = "salton"`. Communities are
+  detected on the normalized strength, so clusters reflect specific
+  association rather than shared popularity, and `plot()` lays out by it.
+- Scale safety: above `max_nodes` (20,000) cited items, `min_citations` is
+  raised; above `max_edges` (1M) edges, `min_weight` is raised. Each change
+  is reported in a message and recorded in `$params`. On the 20,000-document
+  / 800,000-reference synthetic corpus: documents 18 s, authors 30 s,
+  end to end.
 
 ### Metrics, pruning, styling, plotting
 
