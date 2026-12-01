@@ -112,6 +112,37 @@ write_gephi_graphml(docs$graph, "doc_cocitation.graphml", layout = "fr")
   / 800,000-reference synthetic corpus: documents 18 s, authors 30 s,
   end to end.
 
+### Cocitation over time
+
+```r
+trend <- cocitation_over_time(tables$edges, tables$vertices, level = "documents", window = 5)
+trend                               # per-window sizes, event counts, longest-lived lineages
+plot(trend)                         # flow diagram: clusters per window, ribbons = shared nodes
+plot(trend, type = "panels")        # one network per window on a shared layout
+trend$transitions                   # matched cluster pairs: continue / split / merge
+trend$lineages                      # each research front's lifespan, peak size, top members
+write_gephi_graphml(period_graph(trend, "2015–2019"), "cocitation_2015_2019.graphml")
+```
+
+- Windows use the **citing** document's year (from `vertices$year`), since
+  that is when a cocitation happens. Citing documents with no year are left
+  out, with a message giving the count. Use `window`/`step` (with
+  `step < window` for sliding windows), explicit `breaks`, or
+  `cumulative = TRUE`.
+- Each window runs the same pipeline as `cocitation_analysis()`, with the
+  scale-safety thresholds applied per window and recorded in `$periods`.
+  Labels are computed once across all windows, so a work keeps the same
+  label throughout.
+- Clusters in consecutive windows are matched by Jaccard similarity over
+  the nodes present in both windows, so a front that keeps its core while
+  gaining newly cited works still counts as continuing. Matches at
+  `match_threshold` (0.3) or above are classified as continue / split /
+  merge; unmatched clusters emerge or dissolve.
+- Matches are chained into lineages, which keep one color across every
+  plot. On a split the best-matching child continues the lineage; on a
+  merge the best-matching parent's lineage continues.
+- `level = "authors"` works the same way.
+
 ### Metrics, pruning, styling, plotting
 
 ```r

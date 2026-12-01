@@ -83,59 +83,13 @@ cocitation_analysis <- function(edges, vertices = NULL,
     stop("level = \"authors\" needs `vertices` with `key` and `authors` columns.", call. = FALSE)
   }
 
-  e <- unique(data.table::as.data.table(edges)[, list(source_key, target_key)])
-  if (is.finite(max_refs_per_doc)) {
-    e <- e[, n := .N, by = source_key][n <= max_refs_per_doc][, n := NULL]
-  }
-
-  # -- scale safety: how many items would enter the pair step? -------------
-  if (level == "authors") {
-    cites <- .cited_authors(e, vertices, author_scope, 10, merge_variants, aliases, sep, quiet = FALSE)
-    item_cites <- cites[, list(n = data.table::uniqueN(source_key)), by = list(item = author)]$n
-  } else {
-    item_cites <- e[, list(n = .N), by = list(item = target_key)]$n
-  }
-  used_min <- .auto_min_citations(item_cites, min_citations, max_nodes)
-  if (used_min > min_citations) {
-    message(sprintf(
-      "Cocitation (%s): %s cited items at min_citations = %d exceeds max_nodes = %s; using min_citations = %d (%s items).",
-      level, format(sum(item_cites >= min_citations), big.mark = ","), min_citations,
-      format(max_nodes, big.mark = ","), used_min,
-      format(sum(item_cites >= used_min), big.mark = ",")
-    ))
-  }
-
-  # -- build ------------------------------------------------------------------
-  g <- if (level == "documents") {
-    build_cocitation_graph(e, vertices,
-      min_weight = min_weight, min_citations = used_min, normalize = normalize
-    )
-  } else {
-    .author_cocitation_from_cites(cites, min_weight, used_min, normalize, keep_isolates = FALSE)
-  }
-
-  # -- scale safety: edges -----------------------------------------------------
-  used_min_weight <- as.integer(min_weight)
-  if (igraph::ecount(g) > max_edges) {
-    w <- igraph::edge_attr(g, "weight")
-    used_min_weight <- .auto_min_citations(w, min_weight, max_edges)
-    n_before <- igraph::vcount(g)
-    g <- igraph::delete_edges(g, which(w < used_min_weight))
-    g <- igraph::delete_vertices(g, which(igraph::degree(g) == 0))
-    message(sprintf(
-      "Cocitation (%s): %s edges exceeds max_edges = %s; using min_weight = %d (%s edges; %s nodes left with no edges were dropped).",
-      level, format(length(w), big.mark = ","), format(max_edges, big.mark = ","),
-      used_min_weight, format(igraph::ecount(g), big.mark = ","),
-      format(n_before - igraph::vcount(g), big.mark = ",")
-    ))
-  }
-
-  weight_attr <- if (normalize == "none") "weight" else "strength"
-  g <- add_metrics(g,
-    metrics = c("degree", "strength", "pagerank", "community"),
-    community_method = community_method, resolution = resolution,
-    weight_attr = weight_attr, seed = seed
+  net <- .cocitation_network(edges, vertices, level, author_scope, min_citations,
+    min_weight, normalize, max_refs_per_doc, max_nodes, max_edges,
+    community_method, resolution, aliases, merge_variants, sep, seed
   )
+  g <- net$graph
+  used_min <- net$min_citations
+  used_min_weight <- net$min_weight
 
   labels <- .node_labels(g, level)
   igraph::V(g)$display_label <- labels
@@ -173,6 +127,71 @@ cocitation_analysis <- function(edges, vertices = NULL,
   )
 }
 
+# Build the full cocitation network with metrics and communities, applying
+# the scale-safety thresholds. Shared by cocitation_analysis() and
+# cocitation_over_time().
+.cocitation_network <- function(edges, vertices, level, author_scope,
+                                min_citations, min_weight, normalize,
+                                max_refs_per_doc, max_nodes, max_edges,
+                                community_method, resolution, aliases,
+                                merge_variants, sep, seed, quiet = FALSE) {
+  e <- unique(data.table::as.data.table(edges)[, list(source_key, target_key)])
+  if (is.finite(max_refs_per_doc)) {
+    e <- e[, n := .N, by = source_key][n <= max_refs_per_doc][, n := NULL]
+  }
+
+  # -- scale safety: how many items would enter the pair step? -------------
+  if (level == "authors") {
+    cites <- .cited_authors(e, vertices, author_scope, 10, merge_variants, aliases, sep, quiet = quiet)
+    item_cites <- cites[, list(n = data.table::uniqueN(source_key)), by = list(item = author)]$n
+  } else {
+    item_cites <- e[, list(n = .N), by = list(item = target_key)]$n
+  }
+  used_min <- .auto_min_citations(item_cites, min_citations, max_nodes)
+  if (used_min > min_citations && !quiet) {
+    message(sprintf(
+      "Cocitation (%s): %s cited items at min_citations = %d exceeds max_nodes = %s; using min_citations = %d (%s items).",
+      level, format(sum(item_cites >= min_citations), big.mark = ","), min_citations,
+      format(max_nodes, big.mark = ","), used_min,
+      format(sum(item_cites >= used_min), big.mark = ",")
+    ))
+  }
+
+  # -- build ------------------------------------------------------------------
+  g <- if (level == "documents") {
+    build_cocitation_graph(e, vertices,
+      min_weight = min_weight, min_citations = used_min, normalize = normalize
+    )
+  } else {
+    .author_cocitation_from_cites(cites, min_weight, used_min, normalize, keep_isolates = FALSE)
+  }
+
+  # -- scale safety: edges -----------------------------------------------------
+  used_min_weight <- as.integer(min_weight)
+  if (igraph::ecount(g) > max_edges) {
+    w <- igraph::edge_attr(g, "weight")
+    used_min_weight <- .auto_min_citations(w, min_weight, max_edges)
+    n_before <- igraph::vcount(g)
+    g <- igraph::delete_edges(g, which(w < used_min_weight))
+    g <- igraph::delete_vertices(g, which(igraph::degree(g) == 0))
+    if (!quiet) message(sprintf(
+      "Cocitation (%s): %s edges exceeds max_edges = %s; using min_weight = %d (%s edges; %s nodes left with no edges were dropped).",
+      level, format(length(w), big.mark = ","), format(max_edges, big.mark = ","),
+      used_min_weight, format(igraph::ecount(g), big.mark = ","),
+      format(n_before - igraph::vcount(g), big.mark = ",")
+    ))
+  }
+
+  weight_attr <- if (normalize == "none") "weight" else "strength"
+  g <- add_metrics(g,
+    metrics = c("degree", "strength", "pagerank", "community"),
+    community_method = community_method, resolution = resolution,
+    weight_attr = weight_attr, seed = seed
+  )
+
+  list(graph = g, min_citations = used_min, min_weight = used_min_weight)
+}
+
 # Smallest threshold >= requested that leaves at most max_nodes items.
 .auto_min_citations <- function(counts, requested, max_nodes) {
   if (!is.finite(max_nodes) || sum(counts >= requested) <= max_nodes) {
@@ -203,8 +222,8 @@ cocitation_analysis <- function(edges, vertices = NULL,
 .node_table <- function(g, level) {
   v <- data.table::as.data.table(igraph::as_data_frame(g, what = "vertices"))
   if (nrow(v) == 0) {
-    return(data.table::data.table(key = character(0), label = character(0),
-                                  n_citations = integer(0), community = integer(0)))
+    return(data.table::as.data.table(list(key = character(0), label = character(0),
+                                  n_citations = integer(0), community = integer(0))))
   }
   data.table::setnames(v, c("name", "display_label"), c("key", "label"))
   front <- c("key", "label", "n_citations", "community", "degree", "strength", "pagerank")
