@@ -10,7 +10,7 @@ auditable as the corpus and control population grow::
     fields: basics+extras+authors+funders+supporting_grant_ids+funding_section+acknowledgements+reference_ids
     pulls:
       - name: corpus_by_doi         # publications for DOIs in a corpus
-        dois_from_corpus: corpus/
+        dois_from_corpus: corpus/     # or dois_file: dois.txt (one per line)
       - name: treated_histories     # full histories of researchers
         researchers_from: corpus/authorships.csv     # its `dimensions` column
         years: [2016, 2025]
@@ -116,6 +116,9 @@ def _filters_for(pull: dict, resolve) -> list[str]:
                 else f"where {pull['where']}"]
     if "dois" in pull:
         return where_doi_in(pull["dois"])
+    if "dois_file" in pull:  # one DOI per line; blank lines and #comments ignored
+        lines = resolve(pull["dois_file"]).read_text(encoding="utf-8").splitlines()
+        return where_doi_in(x.strip() for x in lines if x.strip() and not x.lstrip().startswith("#"))
     if "dois_from_corpus" in pull:
         from greylit.corpus import read_corpus
 
@@ -128,5 +131,5 @@ def _filters_for(pull: dict, resolve) -> list[str]:
             ids += [x for v in df[col].dropna() for x in str(v).split("; ")]
         years = tuple(pull["years"]) if pull.get("years") else None
         return where_researchers_in(ids, years)
-    raise ValueError(f"pull {pull.get('name')!r} needs one of: where, dois, dois_from_corpus, researchers, "
+    raise ValueError(f"pull {pull.get('name')!r} needs one of: where, dois, dois_file, dois_from_corpus, researchers, "
                      "researchers_from")

@@ -203,6 +203,10 @@ def test_run_pulls_and_corpus_adapter(tmp_path):
     b = CorpusBuilder()
     rep = b.add(recs, "dimensions_api", "pull_t1")
     assert rep.n_new == 4 and b.result().documents[0].author_ids[0]["dimensions"].startswith("ur.")
+    (tmp_path / "dois.txt").write_text("# corpus DOIs\n10.1000/p0\n\n10.1000/p2\n")
+    res2 = run_pulls({"output": str(tmp_path / "out2"), "_base": str(tmp_path),
+                      "pulls": [{"name": "from_file", "dois_file": "dois.txt"}]}, client=client(fake))
+    assert res2["from_file"]["records"] == 2
     with pytest.raises(ValueError, match="needs one of"):
         run_pulls({"output": str(tmp_path), "pulls": [{"name": "bad"}]}, client=client(fake))
 
