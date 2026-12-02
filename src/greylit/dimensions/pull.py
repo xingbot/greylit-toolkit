@@ -16,6 +16,20 @@ auditable as the corpus and control population grow::
         years: [2016, 2025]
       - name: control_population    # raw DSL filter, e.g. venues
         where: 'journal.title = "Health Security" and year in [2016:2025]'
+      - name: control_venue_papers  # or venues by Dimensions journal ID
+        journals_file: control_venues.csv   # `journal_id` column; rows with include=false skipped
+        years: [2016, 2021]
+        split_years: true           # one query per year (keeps each under the paging cap)
+      - name: control_counts        # per-researcher publication counts
+        kind: researcher_counts
+        researchers_from_pull: control_venue_papers
+        exclude_from: treated_researchers.csv   # its `dimensions` column
+        years: [2016, 2021]
+      - name: control_histories
+        researchers_from: control_counts.csv    # resolved in `output` if not found
+        researcher_column: id
+        filter: n_pubs >= 3         # pandas query on that CSV
+        years: [2016, 2025]
 
 Batch sizes keep each ``in [...]`` list well under the DSL's query-length
 limits.
@@ -36,6 +50,9 @@ DEFAULT_FIELDS = ("basics+extras+authors+funders+supporting_grant_ids+funding_se
                   "+reference_ids+date_online+type+document_type")
 DOI_BATCH = 200
 RESEARCHER_BATCH = 100
+JOURNAL_BATCH = 100
+COUNT_BATCH = 50
+FACET_LIMIT = 1000
 
 
 def _quote_list(values) -> str:
@@ -52,6 +69,65 @@ def where_researchers_in(ids, years: tuple[int, int] | None = None) -> list[str]
     yr = f" and year in [{years[0]}:{years[1]}]" if years else ""
     return [f"where researchers.id in {_quote_list(ids[i:i + RESEARCHER_BATCH])}{yr}"
             for i in range(0, len(ids), RESEARCHER_BATCH)]
+
+
+def where_journals_in(ids, years: tuple[int, int] | None = None, split_years: bool = False) -> list[str]:
+    ids = sorted({i for i in ids if i})
+    if split_years and years:
+        yrs = [f" and year = {y}" for y in range(years[0], years[1] + 1)]
+    else:
+        yrs = [f" and year in [{years[0]}:{years[1]}]" if years else ""]
+    return [f"where journal.id in {_quote_list(ids[i:i + JOURNAL_BATCH])}{yr}"
+            for yr in yrs for i in range(0, len(ids), JOURNAL_BATCH)]
+
+
+def researcher_ids(records) -> dict[str, int]:
+    """{researcher id: number of records it appears on} over Dimensions
+    publication records (their ``researchers`` field, or the
+    ``researcher_id`` of each author)."""
+    out: dict[str, int] = {}
+    for r in records:
+        ids = {x.get("id") for x in r.get("researchers") or [] if isinstance(x, dict)}
+        ids |= {a.get("researcher_id") for a in r.get("authors") or [] if isinstance(a, dict)}
+        for i in ids - {None, ""}:
+            out[i] = out.get(i, 0) + 1
+    return out
+
+
+def count_publications(client: DimensionsClient, ids, years: tuple[int, int] | None = None,
+                       batch: int = COUNT_BATCH) -> dict[str, int]:
+    """{researcher id: publications in ``years``}, from the ``researchers``
+    facet of a publications search, ``batch`` IDs per query.
+
+    A facet returns at most 1000 researchers, ranked by count; in a batch
+    whose papers have many coauthors, a target with few papers can fall
+    off the end. Those IDs are re-counted one at a time (a researcher
+    appears on every paper of their own search, so always ranks first);
+    an ID with no publications in the range gets 0."""
+    ids = sorted({i for i in ids if i})
+    yr = f" and year in [{years[0]}:{years[1]}]" if years else ""
+    out: dict[str, int] = {}
+
+    def facet(chunk) -> dict[str, int]:
+        data = client.query(f"search publications where researchers.id in {_quote_list(chunk)}{yr} "
+                            f"return researchers limit {FACET_LIMIT}")
+        return {r.get("id"): int(r.get("count") or 0) for r in data.get("researchers") or []}
+
+    for i in range(0, len(ids), batch):
+        chunk = ids[i:i + batch]
+        got = facet(chunk)
+        missing = []
+        for x in chunk:
+            if x in got:
+                out[x] = got[x]
+            else:
+                missing.append(x)
+        if len(got) < FACET_LIMIT:  # facet not truncated: absent means none in range
+            out.update({x: 0 for x in missing})
+            continue
+        for x in missing:
+            out[x] = facet([x]).get(x, 0)
+    return out
 
 
 def check_researchers(client: DimensionsClient, ids) -> pd.DataFrame:
@@ -89,7 +165,10 @@ def run_pulls(config: dict | str | Path, client: DimensionsClient | None = None)
     results = {}
     for i, pull in enumerate(config.get("pulls") or []):
         name = pull.get("name") or f"pull_{i + 1}"
-        filters = _filters_for(pull, resolve)
+        if pull.get("kind") == "researcher_counts":
+            results[name] = _researcher_counts(pull, name, client, out_dir, resolve)
+            continue
+        filters = _filters_for(pull, resolve, out_dir)
         n, ids = 0, set()
         with open(out_dir / f"{name}.jsonl", "w", encoding="utf-8") as fh:
             for flt in filters:
@@ -110,7 +189,50 @@ def run_pulls(config: dict | str | Path, client: DimensionsClient | None = None)
     return results
 
 
-def _filters_for(pull: dict, resolve) -> list[str]:
+def _researcher_counts(pull: dict, name: str, client: DimensionsClient, out_dir: Path, resolve) -> dict:
+    """A ``kind: researcher_counts`` step: the researchers on an earlier
+    pull's records (minus ``exclude_from``), each with how many of those
+    records they appear on (``n_source``) and their total publications in
+    ``years`` (``n_pubs``), written to ``<name>.csv``."""
+    src = out_dir / f"{pull['researchers_from_pull']}.jsonl"
+    with open(src, encoding="utf-8") as fh:
+        seen = researcher_ids(json.loads(line) for line in fh if line.strip())
+    excluded = set()
+    if pull.get("exclude_from"):
+        df = pd.read_csv(_find(pull["exclude_from"], resolve, out_dir), dtype=str)
+        col = pull.get("exclude_column", "dimensions")
+        excluded = {x for v in df[col].dropna() for x in str(v).split("; ")}
+    ids = sorted(set(seen) - excluded)
+    years = tuple(pull["years"]) if pull.get("years") else None
+    counts = count_publications(client, ids, years, batch=int(pull.get("batch", COUNT_BATCH)))
+    out = pd.DataFrame({"id": ids, "n_source": [seen[i] for i in ids], "n_pubs": [counts.get(i, 0) for i in ids]})
+    out.to_csv(out_dir / f"{name}.csv", index=False)
+    meta = {"name": name, "kind": "researcher_counts", "source": src.name, "researchers": len(ids),
+            "excluded": len(set(seen) & excluded), "years": list(years) if years else None,
+            "pulled_at_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+            "requests_so_far": client.n_requests}
+    (out_dir / f"{name}.meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    return meta
+
+
+def _find(path, resolve, out_dir: Path) -> Path:
+    """A file relative to the config, or else in the output directory
+    (where an earlier step of the same config wrote it)."""
+    p = resolve(path)
+    return p if p.exists() or Path(path).is_absolute() else out_dir / path
+
+
+def _filters_for(pull: dict, resolve, out_dir: Path | None = None) -> list[str]:
+    out_dir = out_dir or resolve(".")
+    years = tuple(pull["years"]) if pull.get("years") else None
+    if "journals" in pull or "journals_file" in pull:
+        ids = list(pull.get("journals") or [])
+        if "journals_file" in pull:
+            df = pd.read_csv(resolve(pull["journals_file"]), dtype=str)
+            if "include" in df.columns:
+                df = df[df["include"].str.lower().isin(["true", "1", "yes"])]
+            ids += list(df[pull.get("journal_column", "journal_id")].dropna())
+        return where_journals_in(ids, years, bool(pull.get("split_years")))
     if "where" in pull:
         return [pull["where"] if pull["where"].lstrip().startswith(("where", "for", "in "))
                 else f"where {pull['where']}"]
@@ -126,10 +248,12 @@ def _filters_for(pull: dict, resolve) -> list[str]:
     if "researchers" in pull or "researchers_from" in pull:
         ids = list(pull.get("researchers") or [])
         if "researchers_from" in pull:
-            df = pd.read_csv(resolve(pull["researchers_from"]), dtype=str)
+            df = pd.read_csv(_find(pull["researchers_from"], resolve, out_dir))
+            if pull.get("filter"):
+                df = df.query(pull["filter"])
+            df = df.astype(str).where(df.notna(), None)
             col = pull.get("researcher_column", "dimensions")
             ids += [x for v in df[col].dropna() for x in str(v).split("; ")]
-        years = tuple(pull["years"]) if pull.get("years") else None
         return where_researchers_in(ids, years)
     raise ValueError(f"pull {pull.get('name')!r} needs one of: where, dois, dois_file, dois_from_corpus, researchers, "
-                     "researchers_from")
+                     "researchers_from, journals, journals_file (or kind: researcher_counts)")

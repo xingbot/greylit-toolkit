@@ -3,6 +3,7 @@
 import json
 import re
 
+import pandas as pd
 import pytest
 
 from greylit.corpus import CorpusBuilder, DocType
@@ -220,3 +221,101 @@ def test_check_researchers():
     out = check_researchers(client(fake), ["ur.ok", "ur.old", "ur.split"]).set_index("id")
     assert not out.loc["ur.ok", "obsolete"] and out.loc["ur.old", "redirect"] == "ur.new"
     assert out.loc["ur.split", "redirect"] == "ur.a; ur.b"
+
+
+# -- control-population steps ------------------------------------------------------------
+
+def test_where_journals_in_splits_years():
+    from greylit.dimensions import where_journals_in
+    f = where_journals_in(["jour.2", "jour.1"], (2016, 2018), split_years=True)
+    assert f == ['where journal.id in ["jour.1", "jour.2"] and year = 2016',
+                 'where journal.id in ["jour.1", "jour.2"] and year = 2017',
+                 'where journal.id in ["jour.1", "jour.2"] and year = 2018']
+    assert where_journals_in(["jour.1"], (2016, 2021)) == ['where journal.id in ["jour.1"] and year in [2016:2021]']
+
+
+class _FacetClient:
+    """Answers researchers-facet queries from a fixed {id: count} table,
+    truncating at `cap` entries the way the DSL facet limit does."""
+
+    def __init__(self, counts, cap=1000, crowd=0):
+        self.counts, self.cap, self.crowd, self.queries, self.n_requests = counts, cap, crowd, [], 0
+
+    def query(self, dsl):
+        import re
+        self.queries.append(dsl)
+        self.n_requests += 1
+        ids = re.findall(r'"(ur\.[^"]+)"', dsl)
+        rows = [{"id": i, "count": self.counts[i]} for i in ids if self.counts.get(i)]
+        rows += [{"id": f"crowd{k}", "count": 50} for k in range(self.crowd if len(ids) > 1 else 0)]
+        rows.sort(key=lambda r: -r["count"])
+        return {"researchers": rows[:self.cap]}
+
+
+def test_count_publications_rechecks_ids_lost_to_facet_cap(monkeypatch):
+    from greylit.dimensions import count_publications, pull
+    counts = {"ur.a": 9, "ur.b": 1, "ur.c": 0}
+    # Untruncated facet: absent IDs are zero, one query.
+    c = _FacetClient(counts)
+    assert count_publications(c, list(counts), (2016, 2021)) == {"ur.a": 9, "ur.b": 1, "ur.c": 0}
+    assert len(c.queries) == 1 and "year in [2016:2021]" in c.queries[0]
+    # Truncated facet (many coauthors crowd it): low-count IDs re-counted singly.
+    monkeypatch.setattr(pull, "FACET_LIMIT", 3)
+    c = _FacetClient(counts, cap=3, crowd=5)
+    assert count_publications(c, list(counts)) == {"ur.a": 9, "ur.b": 1, "ur.c": 0}
+    assert len(c.queries) == 4
+
+
+def test_researcher_counts_step_and_filtered_histories(tmp_path):
+    from greylit.dimensions import run_pulls
+    out = tmp_path / "dim"
+    out.mkdir()
+    venue = [{"id": "pub.1", "researchers": [{"id": "ur.a"}, {"id": "ur.t"}]},
+             {"id": "pub.2", "authors": [{"researcher_id": "ur.a"}, {"researcher_id": "ur.b"}]}]
+    (out / "venue.jsonl").write_text("\n".join(json.dumps(r) for r in venue))
+    (tmp_path / "treated.csv").write_text("dimensions\nur.t\n")
+
+    class C(_FacetClient):
+        def query_all(self, search, **kw):
+            self.queries.append(search)
+            return iter([{"id": "pub.9"}])
+
+    c = C({"ur.a": 5, "ur.b": 2})
+    cfg = {"_base": tmp_path, "output": "dim", "pulls": [
+        {"name": "counts", "kind": "researcher_counts", "researchers_from_pull": "venue",
+         "exclude_from": "treated.csv", "years": [2016, 2021]},
+        {"name": "hist", "researchers_from": "counts.csv", "researcher_column": "id",
+         "filter": "n_pubs >= 3", "years": [2016, 2025]}]}
+    meta = run_pulls(cfg, client=c)
+    df = pd.read_csv(out / "counts.csv")
+    assert list(df.id) == ["ur.a", "ur.b"] and list(df.n_source) == [2, 1] and list(df.n_pubs) == [5, 2]
+    assert meta["counts"]["excluded"] == 1
+    assert c.queries[-1] == 'where researchers.id in ["ur.a"] and year in [2016:2025]'
+
+
+def test_journals_file_respects_include(tmp_path):
+    from greylit.dimensions.pull import _filters_for
+    (tmp_path / "v.csv").write_text("journal_id,title,include\njour.1,A,true\njour.2,B,false\njour.3,C,TRUE\n")
+    f = _filters_for({"journals_file": "v.csv", "years": [2016, 2016]}, lambda x: tmp_path / x, tmp_path)
+    assert f == ['where journal.id in ["jour.1", "jour.3"] and year in [2016:2016]']
+
+
+def test_build_candidates_arms():
+    from greylit.control import build_candidates
+    treated = {"ur.t1", "ur.t2"}
+    recs = [
+        {"year": 2019, "researchers": [{"id": "ur.t1"}, {"id": "ur.co"}], "authors": [{}, {}]},
+        {"year": 2023, "researchers": [{"id": "ur.t1"}, {"id": "ur.late"}], "authors": [{}, {}]},   # post-period
+        {"year": 2018, "researchers": [{"id": "ur.t2"}, {"id": "ur.big"}], "authors": [{}] * 40},    # big team
+        {"year": 2020, "researchers": [{"id": "ur.t2"}, {"id": "ur.co"}, {"id": "ur.thin"}], "authors": [{}] * 3},
+    ]
+    counts = pd.DataFrame({"id": ["ur.co", "ur.late", "ur.big", "ur.clean", "ur.thin", "ur.t1"],
+                           "n_source": 1, "n_pubs": [8, 4, 6, 3, 2, 30]})
+    out = build_candidates(counts, recs, treated).set_index("id")
+    assert "ur.t1" not in out.index
+    assert out.loc["ur.co", "arm"] == "coauthor" and out.loc["ur.co", "n_joint_pre"] == 2
+    assert out.loc["ur.co", "treated_partners"] == "ur.t1; ur.t2"
+    assert out.loc["ur.late", "arm"] == "control"   # post-2022 tie ignored
+    assert out.loc["ur.big", "arm"] == "control"    # 40-author paper ignored
+    assert out.loc["ur.clean", "arm"] == "control"
+    assert out.loc["ur.thin", "arm"] == "ineligible" and bool(out.loc["ur.thin", "coauthor_pre"])

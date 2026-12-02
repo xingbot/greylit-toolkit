@@ -510,7 +510,10 @@ def dimensions_pull(config_path: str) -> None:
     except DimensionsError as exc:
         raise click.ClickException(str(exc)) from exc
     for name, meta in results.items():
-        click.echo(f"{name:28s} {meta['records']:7d} records  ({len(meta['queries'])} queries)")
+        if meta.get("kind") == "researcher_counts":
+            click.echo(f"{name:28s} {meta['researchers']:7d} researchers counted ({meta['excluded']} excluded)")
+        else:
+            click.echo(f"{name:28s} {meta['records']:7d} records  ({len(meta['queries'])} queries)")
 
 
 @dimensions.command("check-researchers")
@@ -531,3 +534,36 @@ def dimensions_check_researchers(authorships_csv: str, out_path: str) -> None:
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
+@main.group()
+def control() -> None:
+    """Control-population candidates (treated vs control comparison)."""
+
+
+@control.command("candidates")
+@click.argument("counts_csv", type=click.Path(exists=True, dir_okay=False))
+@click.option("--treated-histories", required=True, type=click.Path(exists=True, dir_okay=False),
+              help="JSONL of the treated cohort's Dimensions publication records.")
+@click.option("--treated", "treated_path", required=True, type=click.Path(exists=True, dir_okay=False),
+              help="CSV of treated researcher IDs.")
+@click.option("--treated-column", default="dimensions", show_default=True)
+@click.option("--min-pubs", default=3, show_default=True, help="Pre-period publications needed to be eligible.")
+@click.option("--before-year", default=2022, show_default=True, help="Coauthorship counts only before this year.")
+@click.option("--max-team", default=10, show_default=True, help="Ignore joint papers with more authors than this.")
+@click.option("--out", "out_path", required=True, type=click.Path())
+def control_candidates(counts_csv, treated_histories, treated_path, treated_column, min_pubs, before_year,
+                       max_team, out_path) -> None:
+    """Label candidates (from a `researcher_counts` pull step) as control,
+    coauthor (spillover arm) or ineligible."""
+    import pandas as pd
+
+    from greylit.control import build_candidates, read_jsonl
+
+    t = pd.read_csv(treated_path, dtype=str)
+    treated = {x for v in t[treated_column].dropna() for x in str(v).split("; ")}
+    counts = pd.read_csv(counts_csv, dtype={"id": str})
+    out = build_candidates(counts, read_jsonl(treated_histories), treated, min_pubs=min_pubs,
+                           before_year=before_year, max_team=max_team)
+    out.to_csv(out_path, index=False)
+    click.echo(out["arm"].value_counts().to_string())
