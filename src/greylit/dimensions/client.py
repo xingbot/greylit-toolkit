@@ -48,7 +48,9 @@ Transport = Callable[[str, str, dict, object], tuple[int, dict | None]]
 
 
 class DimensionsError(RuntimeError):
-    pass
+    def __init__(self, msg: str = "", status: int | None = None):
+        super().__init__(msg)
+        self.status = status
 
 
 def find_key(key: str | None = None) -> tuple[str, str]:
@@ -148,12 +150,12 @@ class DimensionsClient:
             if status == 401:
                 self._token = None  # expired early: log in again
                 continue
-            if status in (429, 500, 502, 503, 504) and attempt < self.max_retries:
+            if status in (408, 429, 500, 502, 503, 504) and attempt < self.max_retries:
                 self._sleep(delay)
                 delay = min(delay * 2, 60)
                 continue
             detail = json.dumps(data)[:300] if data else ""
-            raise DimensionsError(f"Dimensions query failed (HTTP {status}) {detail}\nQuery: {dsl}")
+            raise DimensionsError(f"Dimensions query failed (HTTP {status}) {detail}\nQuery: {dsl}", status=status)
         raise DimensionsError(f"Dimensions query failed after {self.max_retries} retries.\nQuery: {dsl}")
 
     def _cache_path(self, dsl: str) -> Path | None:

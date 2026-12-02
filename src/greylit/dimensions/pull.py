@@ -44,14 +44,14 @@ from pathlib import Path
 import pandas as pd
 import yaml
 
-from .client import DimensionsClient
+from .client import DimensionsClient, DimensionsError
 
 DEFAULT_FIELDS = ("basics+extras+authors+funders+supporting_grant_ids+funding_section+acknowledgements"
                   "+reference_ids+date_online+type+document_type+category_for")
 DOI_BATCH = 200
 RESEARCHER_BATCH = 100
 JOURNAL_BATCH = 100
-COUNT_BATCH = 50
+COUNT_BATCH = 20
 FACET_LIMIT = 1000
 
 
@@ -113,9 +113,18 @@ def count_publications(client: DimensionsClient, ids, years: tuple[int, int] | N
                             f"return researchers limit {FACET_LIMIT}")
         return {r.get("id"): int(r.get("count") or 0) for r in data.get("researchers") or []}
 
-    for i in range(0, len(ids), batch):
-        chunk = ids[i:i + batch]
-        got = facet(chunk)
+    def count_chunk(chunk) -> None:
+        try:
+            got = facet(chunk)
+        except DimensionsError as exc:
+            # A facet over many prolific researchers can time out server-side
+            # (HTTP 408, still failing after retries): halve the batch.
+            if getattr(exc, "status", None) != 408 or len(chunk) == 1:
+                raise
+            mid = len(chunk) // 2
+            count_chunk(chunk[:mid])
+            count_chunk(chunk[mid:])
+            return
         missing = []
         for x in chunk:
             if x in got:
@@ -124,9 +133,12 @@ def count_publications(client: DimensionsClient, ids, years: tuple[int, int] | N
                 missing.append(x)
         if len(got) < FACET_LIMIT:  # facet not truncated: absent means none in range
             out.update({x: 0 for x in missing})
-            continue
+            return
         for x in missing:
             out[x] = facet([x]).get(x, 0)
+
+    for i in range(0, len(ids), batch):
+        count_chunk(ids[i:i + batch])
     return out
 
 

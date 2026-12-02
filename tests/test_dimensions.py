@@ -319,3 +319,29 @@ def test_build_candidates_arms():
     assert out.loc["ur.big", "arm"] == "control"    # 40-author paper ignored
     assert out.loc["ur.clean", "arm"] == "control"
     assert out.loc["ur.thin", "arm"] == "ineligible" and bool(out.loc["ur.thin", "coauthor_pre"])
+
+
+def test_count_publications_halves_batches_that_time_out():
+    from greylit.dimensions import DimensionsError, count_publications
+
+    class Slow(_FacetClient):
+        def query(self, dsl):
+            if dsl.count('"ur.') > 2:
+                self.queries.append(dsl)
+                raise DimensionsError("timeout", status=408)
+            return super().query(dsl)
+
+    counts = {f"ur.{k}": k for k in range(1, 8)}
+    c = Slow(counts)
+    assert count_publications(c, list(counts), batch=7) == counts
+
+
+def test_count_publications_other_errors_propagate():
+    from greylit.dimensions import DimensionsError, count_publications
+
+    class Bad(_FacetClient):
+        def query(self, dsl):
+            raise DimensionsError("bad", status=400)
+
+    with pytest.raises(DimensionsError):
+        count_publications(Bad({}), ["ur.1", "ur.2"])
