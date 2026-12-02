@@ -47,7 +47,7 @@ import yaml
 from .client import DimensionsClient
 
 DEFAULT_FIELDS = ("basics+extras+authors+funders+supporting_grant_ids+funding_section+acknowledgements"
-                  "+reference_ids+date_online+type+document_type")
+                  "+reference_ids+date_online+type+document_type+category_for")
 DOI_BATCH = 200
 RESEARCHER_BATCH = 100
 JOURNAL_BATCH = 100
