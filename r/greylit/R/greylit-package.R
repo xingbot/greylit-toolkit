@@ -11,6 +11,7 @@ NULL
 
 # Column names used inside data.table `[` and ggplot2::aes() calls.
 utils::globalVariables(c(
+  "ambiguous", "s", "published_id", "preprint_id", "doc_id", "person_id",
   "source_key", "target_key", "key", "title", "n", "n_citing_docs",
   "a", "b", "i.a", "x.b", "g", "i", "id", "gsize", "weight", "strength",
   "doc", "author", "kind", "position", "norm", "i.display", "n_works",

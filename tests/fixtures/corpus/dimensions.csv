@@ -1,0 +1,9 @@
+"About the data: Exported on Dec 01, 2026. Criteria: toy."
+Publication ID,DOI,Title,Abstract,Source title/Anthology title,PubYear,Publication Date,Authors,Authors Affiliations - Name of Research organization,Funder,Publication Type,PubMed ID
+pub.002,10.1000/TOY.2,A TOY JOURNAL STUDY OF THINGS,,JOURNAL OF TOYS,2024,2024-03-05,Cy Gamma; Di Delta,Toy University,Toy Foundation,article,30000002
+pub.055,10.1000/toy.555,A TOY TRUNCATED DOI ARTICLE,,JOURNAL OF TOYS,2021,2021-07,Kim Kappa,,,article,
+pub.004,10.48550/arXiv.2301.00001,Toy Preprint on Models,,arXiv,2023,2023-01-02,Fa Zeta; Gi Eta,,,preprint,
+pub.005,10.1000/toy.pub5,Toy Preprint on Models,,Journal of Toys,2024,2024-06,Fa Zeta; Gi Eta,,,article,
+pub.006,10.1000/other.6,A TOY JOURNAL STUDY OF THINGS,,OTHER JOURNAL,2024,2024-09,Somebody Else,,,article,
+pub.004,10.48550/arXiv.2301.00001,Toy Preprint on Models,,arXiv,2023,2023-01-02,Fa Zeta; Gi Eta,,,preprint,
+pub.007,10.1000/toy.7,A Toy Study Without Its Year Neighbour,,Journal of Toys,2019,2019,Ho Theta,,,article,

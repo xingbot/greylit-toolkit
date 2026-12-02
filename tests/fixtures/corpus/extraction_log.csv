@@ -1,0 +1,3 @@
+ID,doc_title,source_type,publisher,url_used,extraction_method,citation_regime,citations_extracted,status,notes
+1,Toy Report on Example Risks,White Paper,example.org,https://example.org/reports/toy-risks,webfetch_html,formal_reference_list,12,extracted,
+3,Toy Magazine Piece,Article,magazine.example.com,https://magazine.example.com/toy-piece/,webfetch_html,inline_links_only,4,extracted,

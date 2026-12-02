@@ -4,6 +4,9 @@
     greylit extract-batch tracker.csv --out out.xlsx
     greylit merge --pubmed pubmed.csv --dimensions dimensions.xlsx \\
         --greylit out.xlsx --out corpus.xlsx --graph citations.graphml
+    greylit corpus build corpus.yaml
+    greylit corpus check corpus/ --reference tracker --flag bsai_focus
+    greylit corpus authors corpus/
 
 Run `greylit COMMAND --help` for details on any command.
 """
@@ -235,6 +238,295 @@ def export_network(
     )
     for label, path in written.items():
         click.echo(f"  {label}: {path}")
+
+
+
+@main.group()
+def corpus() -> None:
+    """Canonical document table: build it from source exports."""
+
+
+@corpus.command("build")
+@click.argument("config_path", type=click.Path(exists=True, dir_okay=False))
+def corpus_build(config_path: str) -> None:
+    """Build the canonical document table from a YAML/JSON corpus config.
+
+    Writes documents, provenance and versions tables to the config's
+    `output` directory, and prints what each source contributed. See
+    docs/examples/corpus.example.yaml.
+    """
+    from greylit.corpus import build_from_config
+
+    try:
+        res = build_from_config(config_path)
+    except (ValueError, KeyError, FileNotFoundError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    for r in res.reports:
+        methods = ", ".join(f"{k} {v}" for k, v in sorted(r.by_method.items(), key=lambda kv: -kv[1]))
+        click.echo(f"{r.source:15s} {r.source_batch:24s} {r.n_records:6d} records: "
+                   f"{r.n_new} new, {r.n_matched} matched ({methods})")
+    click.echo(f"{len(res.corpus.documents)} documents, {len(res.corpus.provenance)} provenance rows")
+    for name, rep in res.checks.items():
+        click.echo(f"\nCheck '{name}':")
+        for line in rep.summary:
+            click.echo(f"  {line}")
+    for label, path in res.written.items():
+        click.echo(f"  {label}: {path}")
+
+
+@corpus.command("check")
+@click.argument("corpus_dir", type=click.Path(exists=True, file_okay=False))
+@click.option("--reference", default=None, help="Check coverage of documents found in this source (e.g. tracker).")
+@click.option("--flag", default=None, help="Check coverage of documents with this flag (e.g. bsai_focus).")
+@click.option("--source", "sources", multiple=True, help="Only check these sources (repeatable).")
+@click.option("--expect", "expect", multiple=True,
+              help="SOURCE=TYPE[,TYPE...]: document types SOURCE should hold, e.g. pubmed=journal.")
+@click.option("--min-expected", default=5, show_default=True,
+              help="Ignore year/source cells with fewer reference documents than this.")
+@click.option("--out", "out_dir", default=None, type=click.Path(),
+              help="Write coverage / gaps / year_anomalies / match_review CSVs and summary.md here.")
+@click.option("--fail-on-gaps", is_flag=True,
+              help="Exit with status 1 if any expected document is missing or any year anomaly is found.")
+def corpus_check(corpus_dir, reference, flag, sources, expect, min_expected, out_dir, fail_on_gaps) -> None:
+    """Coverage and gap report for a built corpus: which sources are missing
+    which documents, and which years look incomplete."""
+    from greylit.corpus import read_corpus, reconcile, write_report
+
+    doc_types = {}
+    for item in expect:
+        if "=" not in item:
+            raise click.BadParameter(f"{item!r}: expected SOURCE=TYPE[,TYPE...]", param_hint="--expect")
+        src, types = item.split("=", 1)
+        doc_types[src.strip()] = [t.strip() for t in types.split(",") if t.strip()]
+    rep = reconcile(read_corpus(corpus_dir), reference=reference, flag=flag,
+                    sources=list(sources) or None, doc_types=doc_types or None, min_expected=min_expected)
+    for line in rep.summary:
+        click.echo(line)
+    if out_dir:
+        for label, path in write_report(rep, out_dir).items():
+            click.echo(f"  {label}: {path}")
+    if fail_on_gaps and (len(rep.gaps) or len(rep.year_anomalies)):
+        sys.exit(1)
+
+
+
+@corpus.command("export-network")
+@click.argument("corpus_dir", type=click.Path(exists=True, file_okay=False))
+@click.option("--funding", "funding_dir", default=None, type=click.Path(exists=True, file_okay=False),
+              help="A `greylit funding build` output directory, to add roster columns to persons.")
+@click.option("--out", "out_dir", required=True, type=click.Path(), help="Output directory.")
+def corpus_export_network(corpus_dir: str, funding_dir: str | None, out_dir: str) -> None:
+    """Write works / citation_edges / authorships / persons / versions tables
+    (CSV, plus Parquet if pyarrow is installed) for the R package."""
+    from greylit.corpus.export_network import export_network
+
+    written = export_network(corpus_dir, out_dir, funding_dir=funding_dir)
+    for label, path in written.items():
+        if label.endswith("_csv"):
+            with open(path, encoding="utf-8") as fh:
+                n = sum(1 for _ in fh) - 1
+            click.echo(f"{label[:-4]:16s} {n:8d} rows  {path}")
+
+
+@corpus.command("authors")
+@click.argument("corpus_dir", type=click.Path(exists=True, file_okay=False))
+@click.option("--openalex/--no-openalex", default=True, show_default=True,
+              help="Look DOIs up in OpenAlex for author IDs and ORCIDs.")
+@click.option("--cache", "cache_dir", default=None, type=click.Path(),
+              help="OpenAlex response cache (default: CORPUS_DIR/.cache/openalex).")
+@click.option("--mailto", default=None,
+              help="Optional contact email for OpenAlex's polite pool. Never sent unless given.")
+def corpus_authors(corpus_dir: str, openalex: bool, cache_dir: str | None, mailto: str | None) -> None:
+    """Resolve the corpus's authors to durable person IDs.
+
+    Writes authorships.csv (one row per document x author position, with
+    ORCID / OpenAlex / Scopus / Dimensions IDs and a person_id),
+    persons.csv, and person_candidates.csv (same-name pairs to review) into
+    CORPUS_DIR. Person IDs from a previous persons.csv are kept.
+    """
+    from pathlib import Path
+
+    from greylit.corpus import read_corpus
+    from greylit.identity import (
+        OpenAlexClient,
+        read_persons,
+        resolve_identities,
+        write_identities,
+    )
+
+    client = None
+    if openalex:
+        client = OpenAlexClient(cache_dir or Path(corpus_dir) / ".cache" / "openalex", mailto=mailto)
+    res = resolve_identities(read_corpus(corpus_dir), client=client,
+                             existing_persons=read_persons(corpus_dir))
+    for line in res.summary:
+        click.echo(line)
+    for label, path in write_identities(res, corpus_dir).items():
+        click.echo(f"  {label}: {path}")
+
+
+
+def _file_sheet(spec: str) -> tuple[str, str | None]:
+    """"book.xlsx:grants" -> ("book.xlsx", "grants"); "grants.csv" -> (path, None)."""
+    if ":" in spec and spec.rsplit(":", 1)[0].lower().endswith((".xlsx", ".xlsm", ".xls")):
+        path, sheet = spec.rsplit(":", 1)
+        return path, sheet
+    return spec, None
+
+
+@main.group()
+def funding() -> None:
+    """Funding-network linkage: grants -> organizations -> people."""
+
+
+@funding.command("build")
+@click.option("--grants", "grants_specs", multiple=True, required=True,
+              help="Grants table, FILE.csv or BOOK.xlsx:SHEET (repeatable; overlapping rows are de-duplicated).")
+@click.option("--grants-source", default=None,
+              help="Funder name for grants files without a Source column, e.g. 'Coefficient Giving'.")
+@click.option("--people", "people_spec", default=None, help="People sheet with person/affiliations columns.")
+@click.option("--corpus", "corpus_dir", default=None, type=click.Path(exists=True, file_okay=False),
+              help="Corpus directory: adds P2 persons/authorships (dated affiliations) and document funders.")
+@click.option("--aliases", "aliases_path", default=None, type=click.Path(exists=True),
+              help="YAML mapping of affiliation spellings to grant-recipient names.")
+@click.option("--focus-area", "focus_areas", multiple=True, help="Only count grants in these focus areas.")
+@click.option("--funder", "funders", multiple=True, help="Only count these funder keys (e.g. coefficient_giving).")
+@click.option("--as-of", default=None, help="Ignore grants dated after this ISO date (a frozen pre-event roster).")
+@click.option("--include-institution-wide", is_flag=True,
+              help="Let grants to whole universities etc. place every affiliate in the roster.")
+@click.option("--institution-wide", "extra_broad", multiple=True,
+              help="Treat this recipient as institution-wide too (repeatable), e.g. a large think tank "
+                   "whose grants should not place every staff member in the roster.")
+@click.option("--out", "out_dir", required=True, type=click.Path(), help="Output directory.")
+def funding_build(grants_specs, grants_source, people_spec, corpus_dir, aliases_path, focus_areas, funders,
+                  as_of, include_institution_wide, extra_broad, out_dir) -> None:
+    """Build person <-> funder <-> date <-> amount links and the funded-network roster."""
+    from pathlib import Path
+
+    import yaml
+
+    from greylit.corpus import read_corpus
+    from greylit.funding import (
+        affiliations_from_authorships,
+        affiliations_from_people_sheet,
+        build_funding_network,
+        combine_grants,
+        load_grants,
+        write_funding,
+    )
+
+    grants = combine_grants(*[load_grants(*_file_sheet(spec), source=grants_source, dataset=spec)
+                              for spec in grants_specs])
+    persons = corpus = None
+    aff_tables = []
+    if corpus_dir:
+        corpus = read_corpus(corpus_dir)
+        if (Path(corpus_dir) / "persons.csv").exists():
+            persons = pd.read_csv(Path(corpus_dir) / "persons.csv", dtype=str)
+            auth = pd.read_csv(Path(corpus_dir) / "authorships.csv", dtype=str)
+            aff_tables.append(affiliations_from_authorships(auth, corpus))
+    if people_spec:
+        path, sheet = _file_sheet(people_spec)
+        people = pd.read_excel(path, sheet_name=sheet or 0) if sheet or path.endswith(".xlsx") else pd.read_csv(path)
+        aff_tables.append(affiliations_from_people_sheet(people, persons))
+    if not aff_tables:
+        raise click.ClickException("Need --people and/or --corpus (with persons from `greylit corpus authors`).")
+    aliases = yaml.safe_load(Path(aliases_path).read_text()) if aliases_path else None
+    res = build_funding_network(grants, pd.concat(aff_tables, ignore_index=True), corpus=corpus, aliases=aliases,
+                                focus_areas=list(focus_areas) or None, funders=list(funders) or None,
+                                as_of=as_of, include_institution_wide=include_institution_wide,
+                                institution_wide=list(extra_broad) or None)
+    for line in res.summary:
+        click.echo(line)
+    inputs = [_file_sheet(s)[0] for s in grants_specs] + ([_file_sheet(people_spec)[0]] if people_spec else [])
+    for label, path in write_funding(res, grants, out_dir, inputs=inputs).items():
+        click.echo(f"  {label}: {path}")
+
+
+
+@main.group()
+def events() -> None:
+    """Event / trigger registry."""
+
+
+@events.command("build")
+@click.argument("events_path", type=click.Path(exists=True, dir_okay=False))
+@click.option("--roster", "roster_path", default=None, type=click.Path(exists=True),
+              help="funded_roster.csv from `greylit funding build`.")
+@click.option("--corpus", "corpus_dir", default=None, type=click.Path(exists=True, file_okay=False),
+              help="Corpus directory, to fill event people from their documents' authors.")
+@click.option("--buffer-months", default=6, show_default=True,
+              help="Publication-lag buffer added to each window's start (memo: 6-8 months).")
+@click.option("--out", "out_dir", required=True, type=click.Path(), help="Output directory.")
+def events_build(events_path, roster_path, corpus_dir, buffer_months, out_dir) -> None:
+    """Validate an events YAML, link each event's people to the funded-network
+    roster, and write events.csv and event_windows.csv."""
+    from pathlib import Path
+
+    from greylit.corpus import read_corpus
+    from greylit.events import event_windows, link_events, load_events
+
+    try:
+        ev = load_events(events_path)
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+    roster = pd.read_csv(roster_path) if roster_path else None
+    linked = link_events(ev, roster, read_corpus(corpus_dir) if corpus_dir else None)
+    windows = event_windows(ev, buffer_months=buffer_months)
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    flat = linked.copy()
+    for c in ("people", "documents", "sources", "all_people", "roster_people", "documents_not_in_corpus"):
+        flat[c] = flat[c].map(lambda v: "; ".join(map(str, v)) if isinstance(v, list) else v)
+    flat.to_csv(out / "events.csv", index=False)
+    windows.assign(members=windows.members.map("; ".join)).to_csv(out / "event_windows.csv", index=False)
+    for e in linked.to_dict("records"):
+        status = {True: "IN funded network", False: "not in network", None: "unknown (no people)"}[
+            e["author_in_funded_network"]]
+        date = e["date"] if isinstance(e["date"], str) else "NO DATE"
+        click.echo(f"{e['id'][:40]:40s} {date:12s} {e['tier']:9s} "
+                   f"{e['n_in_roster']}/{e['n_people']} people on roster  [{status}]")
+    if windows.attrs.get("excluded"):
+        click.echo(f"Excluded from windows (undated / unverified / duplicate): {', '.join(windows.attrs['excluded'])}")
+    click.echo(f"  events: {out / 'events.csv'}\n  windows: {out / 'event_windows.csv'}")
+
+
+
+@main.group()
+def dimensions() -> None:
+    """Dimensions Analytics API pulls (key from DIMENSIONS_KEY or ~/.dimensions/dsl.ini)."""
+
+
+@dimensions.command("pull")
+@click.argument("config_path", type=click.Path(exists=True, dir_okay=False))
+def dimensions_pull(config_path: str) -> None:
+    """Run every pull in a Dimensions pull config, writing <name>.jsonl and
+    <name>.meta.json per pull. Add the JSONL to a corpus config with
+    `adapter: dimensions_api`."""
+    from greylit.dimensions import DimensionsError, run_pulls
+
+    try:
+        results = run_pulls(config_path)
+    except DimensionsError as exc:
+        raise click.ClickException(str(exc)) from exc
+    for name, meta in results.items():
+        click.echo(f"{name:28s} {meta['records']:7d} records  ({len(meta['queries'])} queries)")
+
+
+@dimensions.command("check-researchers")
+@click.argument("authorships_csv", type=click.Path(exists=True, dir_okay=False))
+@click.option("--out", "out_path", required=True, type=click.Path(), help="CSV of id, obsolete, redirect.")
+def dimensions_check_researchers(authorships_csv: str, out_path: str) -> None:
+    """Check stored Dimensions researcher IDs for obsolescence, redirects and splits."""
+    from greylit.dimensions import DimensionsClient, DimensionsError, check_researchers
+
+    ids = [x for v in pd.read_csv(authorships_csv, dtype=str)["dimensions"].dropna() for x in v.split("; ")]
+    try:
+        res = check_researchers(DimensionsClient(), ids)
+    except DimensionsError as exc:
+        raise click.ClickException(str(exc)) from exc
+    res.to_csv(out_path, index=False)
+    click.echo(f"{len(res)} researcher IDs checked; {int(res.obsolete.sum())} obsolete -> {out_path}")
 
 
 if __name__ == "__main__":

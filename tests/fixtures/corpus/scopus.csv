@@ -1,0 +1,5 @@
+Authors,Author full names,Title,Year,Source title,DOI,Link,Affiliations,Funding Details,Document Type,Publication Stage,PubMed ID,EID,Abstract
+"Gamma C.; Delta D.","Gamma, Cy (111); Delta, Di (222)",A Toy Journal Study of Things,2024,Journal of Toys,10.1000/toy.2,,"Toy University; Example Lab","Toy Foundation; Example Agency",Article,Final,30000002,2-s2.0-0002,An abstract.
+"Alpha A.","Alpha, Ada (333)",Toy Report on Example Risks,2023,,,https://example.org/reports/toy-risks,,,,,,2-s2.0-0001,
+"Kappa K.","Kappa, Kim (444)",A Toy Truncated DOI Article,2021,Journal of Toys,10.1000/toy.55,,,,Article,Final,,2-s2.0-0055,
+"Mu M.","Mu, Max (555)",Toy Conference Paper,2020,Proc. Toy Conf.,10.1000/conf.1,,,,Conference Paper,Final,,2-s2.0-0099,

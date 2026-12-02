@@ -1,0 +1,92 @@
+# Event / trigger registry (see greylit/events.py).
+#
+# Candidate shock dates for the AIxBio trajectory study, from the study's
+# methodology memo (Section 3). Public facts only: a project's working
+# registry, with attendee lists and internal tracker IDs, belongs in the
+# project's own repository, not here.
+#
+# date: ISO, as precise as known (YYYY, YYYY-MM or YYYY-MM-DD); null if unknown.
+# tier: primary | secondary | placebo | reversal | candidate
+# group: events analysed together as one compound window.
+# verified: false until the date/details are confirmed (excluded from windows).
+# documents: DOIs (or tracker:<ID>); their authors join `people` from the corpus.
+
+events:
+  - id: eo_14110
+    name: Executive Order 14110 (Safe, Secure, and Trustworthy AI)
+    date: 2023-10-30
+    tier: primary
+    role: policy
+    notes: Main treatment date; tasked OSTP/HHS/DOE/NIST with AI-bio screening frameworks.
+
+  - id: soice_esvelt_preprint
+    name: "Soice et al., Can large language models democratize access to dual-use biotechnology?"
+    date: 2023-06-06
+    tier: primary
+    role: scientific/media
+    documents: ["10.48550/arXiv.2306.03809"]
+    notes: >-
+      Alternative, earlier treatment date. Reflexivity check first: its authors
+      may belong to the treated cohort or the funded network (memo Section 4).
+
+  - id: amodei_senate_testimony
+    name: Dario Amodei, US Senate Judiciary subcommittee testimony
+    date: 2023-07-25
+    tier: secondary
+    group: late_2023_cluster
+    role: policy
+
+  - id: anthropic_redteam_disclosure
+    name: Anthropic frontier-threats red-teaming disclosure (biology)
+    date: 2023-07-26
+    tier: secondary
+    group: late_2023_cluster
+    role: industry
+
+  - id: rand_redteam_report
+    name: "RAND, The Operational Risks of AI in Large-Scale Biological Attacks: A Red-Team Approach"
+    date: 2023-10-16
+    tier: secondary
+    group: late_2023_cluster
+    role: think tank
+
+  - id: bletchley_declaration
+    name: Bletchley Declaration (UK AI Safety Summit)
+    date: 2023-11-01
+    date_end: 2023-11-02
+    tier: secondary
+    group: late_2023_cluster
+    role: policy
+
+  - id: jhu_chs_convening
+    name: Johns Hopkins Center for Health Security AIxBio convening
+    date: 2023-11-29
+    tier: secondary
+    group: late_2023_cluster
+    role: convening
+
+  - id: alphafold2_release
+    name: AlphaFold2 release
+    date: 2021-07
+    tier: placebo
+    role: scientific
+    notes: Dual-use framing is retrospective (2022-23); should show no break. Run first.
+
+  - id: urbina_megasyn
+    name: "Urbina et al., Dual use of artificial-intelligence-powered drug discovery (Nature Machine Intelligence)"
+    date: 2022-03-07
+    tier: placebo
+    role: scientific
+    verified: false
+    documents: ["10.1038/s42256-022-00465-9"]
+    notes: >-
+      Candidate earlier break. Date taken from the Dimensions record; the memo
+      marks it unverified, so it is excluded from windows until confirmed.
+
+  - id: eo_14110_rescinded
+    name: Executive Order 14110 rescinded
+    date: 2025-01-20
+    date_end: 2025-01-23
+    tier: reversal
+    role: policy
+    notes: Effect should attenuate or reverse if genuinely causal.

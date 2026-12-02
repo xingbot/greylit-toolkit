@@ -29,6 +29,22 @@ method validated by hand across dozens of real documents (see
   exports, Scopus exports (including per-document cited-reference lists —
   see `load_scopus_export`), and this package's own extraction output into
   one shared schema.
+- **`greylit.corpus`** — one canonical document table (stable IDs, lists of
+  authors/affiliations/funders, study-specific flags, document type) built
+  from any mix of Scopus, Dimensions, PubMed, extraction-log and tracker
+  exports, with a provenance table recording which source holds which
+  document. Driven by a YAML config: `greylit corpus build corpus.yaml`.
+- **`greylit.identity`** — author identity resolution on top of the corpus:
+  ORCID / OpenAlex / Scopus / Dimensions IDs per authorship, persons joined
+  by durable IDs rather than name strings: `greylit corpus authors corpus/`.
+- **`greylit.funding`** — grants -> organizations -> people, with dates and
+  amounts, and a pre-registrable funded-network roster:
+  `greylit funding build`.
+- **`greylit.events`** — candidate shock dates as versioned YAML, linked to
+  the funded-network roster, with analysis windows: `greylit events build`.
+- **`greylit.dimensions`** — Dimensions Analytics API client and
+  config-driven pulls (corpus enrichment, author histories, control
+  populations): `greylit dimensions pull`.
 - **`greylit.entities`** — fuzzy entity resolution for author/organization
   name variants, producing resolved `people`/`orgs` roll-ups.
 - **`greylit.network`** — citation and cocitation graph construction
@@ -90,6 +106,137 @@ greylit extract-batch tracker.csv --out all_citations.xlsx
 A document that fails (blocked, scanned PDF, network error) doesn't stop the
 batch — it's logged with a status and a note, and extraction continues with
 the next document.
+
+## Building the canonical document table
+
+```bash
+greylit corpus build corpus.yaml
+```
+
+`corpus.yaml` lists the source exports, each with an adapter and a batch
+label (see [`docs/examples/corpus.example.yaml`](docs/examples/corpus.example.yaml)).
+The output directory gets `documents` (one row per distinct document),
+`provenance` (one row per source record, with how it was matched) and
+`versions` (preprint/published pairs). Rebuilding with `keep_ids_from`
+pointing at the previous output keeps every document's ID.
+
+### Completeness checks
+
+```bash
+greylit corpus check corpus/ --reference tracker --flag bsai_focus \
+  --expect pubmed=journal --out corpus/reconciliation/
+```
+
+Reports, for each source: what share of the reference documents it holds
+(by year and document type), which expected documents it is missing, and
+which years look incomplete (a source's coverage dropping to zero or far
+below its usual level, or the whole corpus dipping in a year relative to
+its neighbours). Fuzzy and near-year title matches are listed for review.
+`--fail-on-gaps` exits non-zero so the check can gate a pipeline. The same
+checks run after every build when the corpus config has a `checks:` block.
+
+### Author identities
+
+```bash
+greylit corpus authors corpus/
+```
+
+Resolves author name strings to durable person IDs. It uses the per-author
+IDs a source provides (Scopus author IDs, Dimensions researcher IDs) and
+looks each DOI up in OpenAlex for OpenAlex author IDs and ORCIDs (cached in
+`corpus/.cache/openalex`; no contact details are sent unless you pass
+`--mailto`). Authorships sharing any durable ID become one person.
+Authorships with no ID are grouped by exact name only and never merged into
+an ID-backed person; same-name pairs between the two are written to
+`person_candidates.csv` for review. Outputs: `authorships.csv` (document x
+author position, with IDs and `person_id`) and `persons.csv`. Person IDs
+are kept across reruns.
+
+### Funding-network linkage
+
+```bash
+greylit funding build --grants grants_export.csv --people people.csv --corpus corpus/ \
+  --focus-area "Biosecurity & Pandemic Preparedness" --focus-area "Potential Risks from Advanced AI" \
+  --out funding/
+```
+
+Links people to funders through their affiliations: grant recipients
+(Open Philanthropy / Coefficient Giving export format; funder labels such
+as OPP, Open Philanthropy and Coefficient Giving are normalized to one
+funder) are matched strictly to affiliation strings, from a `people` sheet
+and/or the dated institutions on P2 authorships. Writes `funding_links.csv`
+(person x affiliation x grant), `funded_roster.csv` (per person:
+`funded_since`, `funded_since_observed`, funders, recipients), document
+funder acknowledgments, and `funding_params.json` (inputs' SHA-256 hashes,
+parameters, timestamp) so the roster can be pre-registered before any
+outcome is examined.
+
+A link means "affiliated with an organization that received this grant",
+not "paid by this grant". Grants to whole universities and similar bodies,
+and matches to a parent organization, stay in the links but are left out
+of the roster by default; `--institution-wide NAME` marks further broad
+recipients. Set `--focus-area` for a study, or a global-health donation
+counts as membership. `--as-of DATE` freezes the roster at a pre-event
+cutoff.
+
+### Event / trigger registry
+
+```bash
+greylit events build events.yaml --roster funding/funded_roster.csv --corpus corpus/ --out events/
+```
+
+Candidate shock dates live in a YAML file (see
+[`docs/examples/events.example.yaml`](docs/examples/events.example.yaml)):
+date and precision, tier (primary / secondary / placebo / reversal /
+candidate), compound-window groups, verification status, host, people, and
+document references whose authors are filled in from the corpus. For each
+event the build reports how many of its people are on the funded-network
+roster and how many were funded before the event
+(`author_in_funded_network`; "unknown" when no people are listed), and
+writes analysis windows with a publication-lag buffer. Undated, unverified
+and duplicate events are excluded from windows and listed.
+
+### Dimensions API
+
+```bash
+export DIMENSIONS_KEY=...            # or ~/.dimensions/dsl.ini, as dimcli uses
+greylit dimensions pull dimensions.yaml
+greylit dimensions check-researchers corpus/authorships.csv --out researcher_status.csv
+```
+
+A client for the Dimensions Analytics API (key -> two-hour token, refreshed
+automatically; paced to the documented 30 requests per minute; retries;
+paging that recovers records Dimensions drops for hyper-authorship; an
+on-disk cache so interrupted pulls resume). Pulls are named queries in a
+YAML file (see [`docs/examples/dimensions.example.yaml`](docs/examples/dimensions.example.yaml)):
+DOIs (or a corpus's DOIs), researcher IDs (or a corpus's authorships), or a
+raw DSL filter such as a set of venues for a control population. Each pull
+writes JSONL plus the exact queries it ran; add the JSONL to a corpus with
+`adapter: dimensions_api`, which keeps per-author researcher IDs and
+ORCIDs, structured affiliations, funders, grant IDs and funding text, and
+undoes Dimensions' padding of incomplete dates.
+
+### Network tables for R
+
+```bash
+greylit corpus export-network corpus/ --funding funding/ --out network/
+```
+
+Writes `works`, `citation_edges` (from resolved reference lists, pointing at
+corpus documents where possible), `authorships` (document x person ID),
+`persons` (with funded-network roster columns when `--funding` is given) and
+`versions`, all keyed on stable IDs. In R:
+
+```r
+x  <- read_greylit_corpus("network/")
+e  <- collapse_versions(x$edges, x$versions)            # preprint + published = one work
+g  <- build_coauthor_graph_ids(x$authorships, x$persons, years = c(2016, 2022))
+st <- pair_state(x$authorships$doc_id, x$authorships$person_id)   # incremental counts
+st <- pair_state_add(st, new$doc_id, new$person_id)               # add documents later
+sp <- structural_position(x$authorships, x$persons,
+                          windows = data.frame(window = c("pre", "post"), start = c(2016, 2023), end = c(2022, 2025)))
+sp$summary   # roster vs others: mean centrality percentile, difference, permutation p
+```
 
 ## Merging into a corpus
 
