@@ -322,6 +322,32 @@ def add_profiles(researchers: pd.DataFrame, profiles: Iterable[dict] = (), orgs:
     return out
 
 
+def career_status(researchers: pd.DataFrame, *, min_pubs: int = 3, pre_end: int = 2021) -> pd.Series:
+    """Classify each researcher by pre-period presence, applied identically
+    to every arm:
+
+    - ``incumbent``: at least ``min_pubs`` pre-period publications (main
+      matched comparison);
+    - ``thin``: 1 to ``min_pubs - 1`` (robustness sample);
+    - ``entrant``: none, first seen after ``pre_end`` (field entry: the
+      infusion of new researchers, analysed separately);
+    - ``possible_id_split``: no pre-period publications in the histories
+      but a Dimensions profile whose first publication predates the
+      period - the history is probably split across researcher IDs and
+      needs checking, not classifying;
+    - ``inactive``: no publications at all in the data.
+    """
+    n = researchers.n_pubs_pre.fillna(0)
+    status = pd.Series("entrant", index=researchers.index)
+    status[n >= 1] = "thin"
+    status[n >= min_pubs] = "incumbent"
+    status[researchers.first_year_in_data.isna()] = "inactive"
+    if "first_publication_year" in researchers:
+        fpy = researchers.first_publication_year
+        status[(n == 0) & fpy.notna() & (fpy <= pre_end)] = "possible_id_split"
+    return status
+
+
 def write_panel(out_dir: str | Path, pubs, authorships, panel, fields, meta: dict,
                 researchers: pd.DataFrame | None = None) -> None:
     out = Path(out_dir)

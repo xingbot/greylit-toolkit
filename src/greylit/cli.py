@@ -588,13 +588,15 @@ def panel() -> None:
 @click.option("--pre", nargs=2, type=int, default=(2016, 2021), show_default=True,
               help="Pre-period for the matching covariates.")
 @click.option("--max-team", default=50, show_default=True, help="Ignore papers with more authors for coauthor ties.")
+@click.option("--min-pubs", default=3, show_default=True,
+              help="Pre-period publications to count as an incumbent (same rule for every arm).")
 @click.option("--profiles", "profiles_path", type=click.Path(exists=True, dir_okay=False), default=None,
               help="JSONL of Dimensions researcher profiles (career age).")
 @click.option("--orgs", "orgs_path", type=click.Path(exists=True, dir_okay=False), default=None,
               help="JSONL of Dimensions organisations (pre-period institution type).")
 @click.option("--out", "out_dir", required=True, type=click.Path(file_okay=False))
-def panel_build(histories, arms_paths, treated_path, keep_arms, years, pre, max_team, profiles_path, orgs_path,
-                out_dir) -> None:
+def panel_build(histories, arms_paths, treated_path, keep_arms, years, pre, max_team, min_pubs, profiles_path,
+                orgs_path, out_dir) -> None:
     """Build pubs, authorships, the researcher-year panel, FoR field counts
     and per-researcher pre-period covariates from Dimensions history JSONL
     files (.jsonl or .jsonl.gz)."""
@@ -605,6 +607,7 @@ def panel_build(histories, arms_paths, treated_path, keep_arms, years, pre, max_
         build_fields,
         build_panel,
         build_pubs,
+        career_status,
         read_records,
         researcher_covariates,
         write_panel,
@@ -629,15 +632,19 @@ def panel_build(histories, arms_paths, treated_path, keep_arms, years, pre, max_
     if profiles_path or orgs_path:
         res = add_profiles(res, read_records([profiles_path]) if profiles_path else (),
                            read_records([orgs_path]) if orgs_path else (), ref_year=pre[1])
-    pnl = pnl.merge(arms.rename(columns={"id": "researcher_id"}), on="researcher_id")
+    res["career_status"] = career_status(res, min_pubs=min_pubs, pre_end=pre[1])
+    pnl = pnl.merge(res[["researcher_id", "arm", "career_status"]], on="researcher_id")
     meta = {"histories": list(histories), "arms": dict(arms.arm.value_counts()), "years": list(years),
+            "min_pubs": min_pubs,
+            "career_status": {f"{a}/{c}": int(n) for (a, c), n in res.groupby(["arm", "career_status"]).size().items()},
             "pre": list(pre), "max_team": max_team, "pubs": len(pubs),
             "pubs_with_for": int(pubs.has_for.sum()) if len(pubs) else 0}
     write_panel(out_dir, pubs, auth, pnl, fields, meta, researchers=res)
     if "org_pre" in res:  # input for the organisations pull (pull_profiles.yaml)
         orgs = sorted(res.org_pre.dropna().unique())
         (Path(out_dir) / "org_ids_pre.txt").write_text("\n".join(orgs) + "\n", encoding="utf-8")
-    click.echo(f"{len(pubs)} publications, {len(res)} researchers {meta['arms']}")
+    click.echo(f"{len(pubs)} publications, {len(res)} researchers")
+    click.echo(res.groupby(["arm", "career_status"]).size().unstack(fill_value=0).to_string())
     if len(pubs) and not pubs.has_for.any():
         click.echo("Warning: no FoR codes (category_for) in these records; topic metrics will be empty.", err=True)
     silent = res[res.n_pubs_pre.fillna(0) == 0]

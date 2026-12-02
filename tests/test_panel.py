@@ -115,3 +115,12 @@ def test_org_pre_and_profiles(tmp_path):
                        [{"id": "grid.1", "types": ["Education"], "name": "U", "country_name": "US"}])
     r = res.iloc[0]
     assert (r.career_age, r.org_pre_type, r.org_pre_country) == (12, "Education", "US")
+
+
+def test_career_status():
+    from greylit.panel import career_status
+    r = pd.DataFrame({"n_pubs_pre": [5, 2, 0, 0, 0], "first_year_in_data": [2016, 2019, 2023, 2024, None],
+                      "first_publication_year": [2005, 2018, 2023, 2010, None]})
+    assert list(career_status(r)) == ["incumbent", "thin", "entrant", "possible_id_split", "inactive"]
+    assert list(career_status(r.drop(columns="first_publication_year"))) == [
+        "incumbent", "thin", "entrant", "entrant", "inactive"]
