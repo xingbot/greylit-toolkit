@@ -1,0 +1,117 @@
+import json
+
+import pandas as pd
+
+from greylit.panel import (
+    build_fields,
+    build_panel,
+    build_pubs,
+    for_codes,
+    is_ai_title,
+    read_records,
+)
+
+
+def test_ai_title_rules():
+    assert is_ai_title("Large language models and biosecurity")
+    assert is_ai_title("Open Problems in Technical AI Governance")
+    assert not is_ai_title("Surveillance of AI H5N1 outbreaks in poultry")
+    assert not is_ai_title("Highly pathogenic AI in wild birds")
+    assert not is_ai_title("Said the bonsai gardener")      # 'ai' inside a word / lower case
+    assert not is_ai_title("Gain-of-function policy")
+    assert not is_ai_title(None)
+
+
+def test_for_codes():
+    r = {"category_for": [{"id": "80003", "name": "46 Information and Computing Sciences"},
+                          {"id": "80127", "name": "4602 Artificial Intelligence"}]}
+    assert for_codes(r) == ["46", "4602"]
+    assert for_codes({}) == []
+
+
+def _rec(pid, year, rids, title="x", typ="article", n_authors=None, **kw):
+    return {"id": pid, "year": year, "title": title, "type": typ,
+            "authors": [{"researcher_id": r} for r in rids] + [{}] * ((n_authors or len(rids)) - len(rids)),
+            "times_cited": 2, **kw}
+
+
+def test_pubs_panel_and_fields(tmp_path):
+    recs = [
+        _rec("p1", 2018, ["a", "b"], category_for=[{"name": "3202 Clinical Sciences"}]),
+        _rec("p2", 2019, ["a", "b"], title="Machine learning for pathogens",
+             category_for=[{"name": "4611 Machine Learning"}, {"name": "3207 Medical Microbiology"}]),
+        _rec("p3", 2019, ["a", "c"], typ="preprint", funders=[{"name": "Open Philanthropy"}]),
+        _rec("p4", 2020, ["a", "b"], acknowledgements="Supported by the Survival and Flourishing Fund."),
+        _rec("p5", 2020, ["a", "b"]),
+        _rec("p6", 2021, ["a", "b"], n_authors=80),       # big team: no tie
+        _rec("p7", 2021, ["a", "b"]),
+    ]
+    f = tmp_path / "h.jsonl"
+    f.write_text("\n".join(json.dumps(r) for r in recs + recs[:1]))  # duplicate dropped
+    pubs, auth = build_pubs(read_records([f]))
+    assert len(pubs) == 7
+    p = pubs.set_index("pub_id")
+    assert p.loc["p2", "is_ai_for"] and p.loc["p2", "is_ai_title"]
+    assert p.loc["p3", "cg_funded"] and p.loc["p3", "is_preprint"]
+    assert p.loc["p4", "funders"] == "sff" and not p.loc["p4", "cg_funded"]
+    panel = build_panel(pubs, auth, ["a", "z"], years=(2018, 2021)).set_index(["researcher_id", "year"])
+    assert len(panel) == 8                                   # balanced, z all zeros
+    assert panel.loc[("z", 2019)].n_pubs == 0 and pd.isna(panel.loc[("z", 2019)].ai_share)
+    r19 = panel.loc[("a", 2019)]
+    assert (r19.n_pubs, r19.n_preprints, r19.n_pubs_nopreprint, r19.n_ai, r19.n_cg_funded) == (2, 1, 1, 1, 1)
+    assert (r19.n_coauthors, r19.n_new_coauthors) == (2, 1)  # b seen in 2018; c new
+    assert panel.loc[("a", 2018)].n_new_coauthors == 1
+    # 2021: b has 4 prior joint papers (p1, p2, p4, p5) -> repeat; p6 (80 authors) ignored
+    r21 = panel.loc[("a", 2021)]
+    assert (r21.n_coauthors, r21.n_repeat_coauthors, r21.n_new_coauthors) == (1, 1, 0)
+    fields = build_fields(pubs, auth, ["a"])
+    assert fields[(fields.year == 2019)].set_index("division").n.to_dict() == {"32": 0.5, "46": 0.5}
+
+
+def test_covariates_and_cli(tmp_path):
+    from click.testing import CliRunner
+
+    from greylit.cli import main
+    from greylit.panel import researcher_covariates
+    recs = [_rec("p1", 2018, ["a", "b"], category_for=[{"name": "3202 Clinical Sciences"}]),
+            _rec("p2", 2019, ["a"], typ="preprint", title="AI for labs"),
+            _rec("p3", 2023, ["a", "b"], title="LLMs and biosecurity")]
+    h = tmp_path / "h.jsonl"
+    h.write_text("\n".join(json.dumps(r) for r in recs))
+    pubs, auth = build_pubs(read_records([h]))
+    pnl = build_panel(pubs, auth, ["a", "b"], years=(2016, 2025))
+    cov = researcher_covariates(pnl, build_fields(pubs, auth, ["a", "b"])).set_index("researcher_id")
+    assert cov.loc["a", "n_pubs_pre"] == 2 and cov.loc["a", "ai_share_pre"] == 0.5
+    assert cov.loc["a", "preprint_share_pre"] == 0.5 and cov.loc["a", "top_division_pre"] == "32"
+    assert cov.loc["b", "first_year_in_data"] == 2018 and cov.loc["b", "last_year_in_data"] == 2023
+
+    (tmp_path / "cand.csv").write_text("id,arm\nb,control\nq,ineligible\n")
+    (tmp_path / "treated.csv").write_text("dimensions\na\n")
+    out = tmp_path / "panel"
+    r = CliRunner().invoke(main, ["panel", "build", str(h), "--arms", str(tmp_path / "cand.csv"),
+                                  "--treated", str(tmp_path / "treated.csv"), "--out", str(out)])
+    assert r.exit_code == 0, r.output
+    res = pd.read_csv(out / "researchers.csv")
+    assert dict(zip(res.researcher_id, res.arm)) == {"b": "control", "a": "treated"}
+    p = pd.read_csv(out / "panel.csv")
+    assert len(p) == 20 and set(p.arm) == {"treated", "control"}
+    assert (out / "pubs.parquet").exists()
+
+
+def test_org_pre_and_profiles(tmp_path):
+    from greylit.panel import add_profiles, researcher_covariates
+    aff = lambda g: [{"id": g, "name": g}]
+    recs = [{"id": f"p{i}", "year": y, "title": "x", "type": "article",
+             "authors": [{"researcher_id": "a", "affiliations": aff(g)}]}
+            for i, (y, g) in enumerate([(2017, "grid.1"), (2018, "grid.1"), (2019, "grid.2"), (2023, "grid.2"),
+                                        (2024, "grid.2")])]
+    h = tmp_path / "h.jsonl"
+    h.write_text("\n".join(json.dumps(r) for r in recs))
+    pubs, auth = build_pubs(read_records([h]))
+    pnl = build_panel(pubs, auth, ["a"])
+    cov = researcher_covariates(pnl, build_fields(pubs, auth, ["a"]), pubs=pubs, authorships=auth)
+    assert cov.set_index("researcher_id").loc["a", "org_pre"] == "grid.1"   # pre-period mode, not current
+    res = add_profiles(cov, [{"id": "a", "first_publication_year": 2009}],
+                       [{"id": "grid.1", "types": ["Education"], "name": "U", "country_name": "US"}])
+    r = res.iloc[0]
+    assert (r.career_age, r.org_pre_type, r.org_pre_country) == (12, "Education", "US")

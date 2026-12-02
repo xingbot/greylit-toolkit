@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import datetime
 import json
+import re
 from pathlib import Path
 
 import pandas as pd
@@ -142,6 +143,28 @@ def count_publications(client: DimensionsClient, ids, years: tuple[int, int] | N
     return out
 
 
+def where_ids_in(ids, batch: int = RESEARCHER_BATCH) -> list[str]:
+    """Filters on an entity source's own ``id`` (researchers, organizations)."""
+    ids = sorted({i for i in ids if i})
+    return [f"where id in {_quote_list(ids[i:i + batch])}" for i in range(0, len(ids), batch)]
+
+
+_ENTITY_ID = re.compile(r"\b(grid\.\d+\.[0-9a-f]+|ur\.\d+\.\d+)\b")
+
+
+def ids_in_records(path: Path, fields: list[str]) -> set[str]:
+    """Entity IDs (GRID organisation or researcher IDs) found anywhere in
+    the given fields of an earlier pull's records."""
+    out: set[str] = set()
+    with open(path, encoding="utf-8") as fh:
+        for line in fh:
+            if line.strip():
+                r = json.loads(line)
+                for f in fields:
+                    out.update(_ENTITY_ID.findall(json.dumps(r.get(f))))
+    return out
+
+
 def check_researchers(client: DimensionsClient, ids) -> pd.DataFrame:
     """Dimensions retires, redirects and splits researcher IDs over time
     (docs: "Obsolete researchers"). Returns ``id, obsolete, redirect`` for
@@ -237,6 +260,12 @@ def _find(path, resolve, out_dir: Path) -> Path:
 def _filters_for(pull: dict, resolve, out_dir: Path | None = None) -> list[str]:
     out_dir = out_dir or resolve(".")
     years = tuple(pull["years"]) if pull.get("years") else None
+    entity = pull.get("source", "publications") != "publications"
+    if "ids_file" in pull:  # entity IDs, one per line
+        lines = resolve(pull["ids_file"]).read_text(encoding="utf-8").splitlines()
+        return where_ids_in(x.strip() for x in lines if x.strip() and not x.lstrip().startswith("#"))
+    if "ids_from_pull" in pull:  # e.g. organisations named in a researchers pull
+        return where_ids_in(ids_in_records(out_dir / f"{pull['ids_from_pull']}.jsonl", list(pull["id_fields"])))
     if "journals" in pull or "journals_file" in pull:
         ids = list(pull.get("journals") or [])
         if "journals_file" in pull:
@@ -266,6 +295,8 @@ def _filters_for(pull: dict, resolve, out_dir: Path | None = None) -> list[str]:
             df = df.astype(str).where(df.notna(), None)
             col = pull.get("researcher_column", "dimensions")
             ids += [x for v in df[col].dropna() for x in str(v).split("; ")]
+        if entity:  # researcher profiles: filter on the source's own id
+            return where_ids_in(ids)
         return where_researchers_in(ids, years)
     raise ValueError(f"pull {pull.get('name')!r} needs one of: where, dois, dois_file, dois_from_corpus, researchers, "
-                     "researchers_from, journals, journals_file (or kind: researcher_counts)")
+                     "researchers_from, journals, journals_file, ids_from_pull (or kind: researcher_counts)")

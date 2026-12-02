@@ -14,6 +14,7 @@ Run `greylit COMMAND --help` for details on any command.
 from __future__ import annotations
 
 import sys
+from pathlib import Path
 
 import click
 import pandas as pd
@@ -567,3 +568,78 @@ def control_candidates(counts_csv, treated_histories, treated_path, treated_colu
                            before_year=before_year, max_team=max_team)
     out.to_csv(out_path, index=False)
     click.echo(out["arm"].value_counts().to_string())
+
+
+@main.group()
+def panel() -> None:
+    """Author-year panel for trajectory metrics and models."""
+
+
+@panel.command("build")
+@click.argument("histories", nargs=-1, required=True, type=click.Path(exists=True, dir_okay=False))
+@click.option("--arms", "arms_paths", multiple=True, required=True, type=click.Path(exists=True, dir_okay=False),
+              help="CSV(s) of study researchers: `id` (or --id-column) and `arm`. Repeatable, "
+                   "e.g. the candidates CSV and a treated CSV.")
+@click.option("--treated", "treated_path", type=click.Path(exists=True, dir_okay=False), default=None,
+              help="CSV of treated IDs (`dimensions` column); added with arm=treated.")
+@click.option("--keep-arms", default="treated,control,coauthor", show_default=True,
+              help="Arms to include in the panel.")
+@click.option("--years", nargs=2, type=int, default=(2016, 2025), show_default=True)
+@click.option("--pre", nargs=2, type=int, default=(2016, 2021), show_default=True,
+              help="Pre-period for the matching covariates.")
+@click.option("--max-team", default=50, show_default=True, help="Ignore papers with more authors for coauthor ties.")
+@click.option("--profiles", "profiles_path", type=click.Path(exists=True, dir_okay=False), default=None,
+              help="JSONL of Dimensions researcher profiles (career age).")
+@click.option("--orgs", "orgs_path", type=click.Path(exists=True, dir_okay=False), default=None,
+              help="JSONL of Dimensions organisations (pre-period institution type).")
+@click.option("--out", "out_dir", required=True, type=click.Path(file_okay=False))
+def panel_build(histories, arms_paths, treated_path, keep_arms, years, pre, max_team, profiles_path, orgs_path,
+                out_dir) -> None:
+    """Build pubs, authorships, the researcher-year panel, FoR field counts
+    and per-researcher pre-period covariates from Dimensions history JSONL
+    files (.jsonl or .jsonl.gz)."""
+    import pandas as pd
+
+    from greylit.panel import (
+        add_profiles,
+        build_fields,
+        build_panel,
+        build_pubs,
+        read_records,
+        researcher_covariates,
+        write_panel,
+    )
+
+    arms = []
+    for pth in arms_paths:
+        df = pd.read_csv(pth, dtype={"id": str})
+        arms.append(df[["id", "arm"]])
+    if treated_path:
+        t = pd.read_csv(treated_path, dtype=str)
+        ids = {x for v in t["dimensions"].dropna() for x in str(v).split("; ")}
+        arms.append(pd.DataFrame({"id": sorted(ids), "arm": "treated"}))
+    arms = pd.concat(arms).drop_duplicates("id", keep="last")
+    arms = arms[arms.arm.isin(keep_arms.split(","))]
+    pubs, auth = build_pubs(read_records(histories))
+    ids = list(arms.id)
+    pnl = build_panel(pubs, auth, ids, years=tuple(years), max_team=max_team)
+    fields = build_fields(pubs, auth, ids)
+    cov = researcher_covariates(pnl, fields, pre=tuple(pre), pubs=pubs, authorships=auth)
+    res = arms.rename(columns={"id": "researcher_id"}).merge(cov, on="researcher_id", how="left")
+    if profiles_path or orgs_path:
+        res = add_profiles(res, read_records([profiles_path]) if profiles_path else (),
+                           read_records([orgs_path]) if orgs_path else (), ref_year=pre[1])
+    pnl = pnl.merge(arms.rename(columns={"id": "researcher_id"}), on="researcher_id")
+    meta = {"histories": list(histories), "arms": dict(arms.arm.value_counts()), "years": list(years),
+            "pre": list(pre), "max_team": max_team, "pubs": len(pubs),
+            "pubs_with_for": int(pubs.has_for.sum()) if len(pubs) else 0}
+    write_panel(out_dir, pubs, auth, pnl, fields, meta, researchers=res)
+    if "org_pre" in res:  # input for the organisations pull (pull_profiles.yaml)
+        orgs = sorted(res.org_pre.dropna().unique())
+        (Path(out_dir) / "org_ids_pre.txt").write_text("\n".join(orgs) + "\n", encoding="utf-8")
+    click.echo(f"{len(pubs)} publications, {len(res)} researchers {meta['arms']}")
+    if len(pubs) and not pubs.has_for.any():
+        click.echo("Warning: no FoR codes (category_for) in these records; topic metrics will be empty.", err=True)
+    silent = res[res.n_pubs_pre.fillna(0) == 0]
+    if len(silent):
+        click.echo(f"Note: {len(silent)} researchers have no pre-period publications in the histories.", err=True)

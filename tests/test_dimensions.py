@@ -345,3 +345,17 @@ def test_count_publications_other_errors_propagate():
 
     with pytest.raises(DimensionsError):
         count_publications(Bad({}), ["ur.1", "ur.2"])
+
+
+def test_entity_source_filters(tmp_path):
+    from greylit.dimensions.pull import _filters_for
+    (tmp_path / "c.csv").write_text("id,n_pubs\nur.1.2,5\nur.3.4,1\n")
+    f = _filters_for({"source": "researchers", "researchers_from": "c.csv", "researcher_column": "id",
+                      "filter": "n_pubs >= 3", "years": [2016, 2025]}, lambda x: tmp_path / x, tmp_path)
+    assert f == ['where id in ["ur.1.2"]']
+    (tmp_path / "prof.jsonl").write_text(json.dumps(
+        {"id": "ur.1.2", "current_research_org": {"id": "grid.21107.35", "name": "JHU"},
+         "research_orgs": ["grid.38142.3c", "grid.21107.35"]}))
+    f = _filters_for({"source": "organizations", "ids_from_pull": "prof",
+                      "id_fields": ["current_research_org", "research_orgs"]}, lambda x: tmp_path / x, tmp_path)
+    assert f == ['where id in ["grid.21107.35", "grid.38142.3c"]']

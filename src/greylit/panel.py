@@ -1,0 +1,335 @@
+"""Author-year panel from Dimensions publication histories.
+
+Turns the raw JSONL written by ``greylit dimensions pull`` (treated and
+control histories) into four analysis tables, keyed by Dimensions
+researcher ID:
+
+``pubs``
+    One row per publication: year, best-available date, doc type, preprint
+    flag, venue, citations, author count, FoR codes, AI flags, funders.
+``authorships``
+    ``pub_id, researcher_id, position`` for every author with a researcher ID.
+``panel``
+    Balanced researcher x year (zeros filled) for the study researchers:
+    publication counts (all / excluding preprints / AI), citations,
+    coauthor freshness and persistence, funder-linked papers.
+``fields``
+    Long researcher x year x FoR-division counts, the input to topic-mix
+    matching and the topic-drift metric.
+
+**AI classification.** ``is_ai_for``: a FoR code in ``AI_FOR`` (4602
+Artificial Intelligence, 4611 Machine Learning). ``is_ai_title``: an
+AI phrase in the title, or an upper-case "AI" in a title without
+avian-influenza cues (in infectious-disease venues "AI" often means avian
+influenza). ``is_ai`` is either. Keep the
+two flags separate in analyses so the classification is a robustness
+choice, not a hidden one.
+
+**Coauthor freshness / persistence** (Boekhout et al. 2025): for each
+researcher-year, coauthors on that year's papers (papers with at most
+``max_team`` authors) are *new* if never seen with this researcher in any
+earlier year of the data, and *repeat* if they share at least
+``persist_min`` papers with the researcher in the preceding
+``persist_window`` years. The data start in 2016, so freshness is
+left-censored: early years overstate "new". Use years from 2018 on, or
+condition on it.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from collections import defaultdict
+from collections.abc import Iterable
+from pathlib import Path
+
+import pandas as pd
+
+from greylit.funding.grants import funder_key, funders_in_text
+
+AI_FOR = frozenset({"4602", "4611"})
+_AI_TITLE = re.compile(
+    r"\b(artificial intelligence|machine[- ]learning|deep[- ]learning|neural networks?|"
+    r"large language models?|language models?|llms?|gpt-?\d*|chatgpt|foundation models?|generative ai|"
+    r"transformers? model|reinforcement learning|computer vision|natural language processing)\b",
+    re.IGNORECASE)
+PREPRINT_TYPES = {"preprint"}
+
+
+_BARE_AI = re.compile(r"\bAI\b")  # case-sensitive
+_FLU = re.compile(r"influenza|avian|\bH\d{1,2}N\d{1,2}\b|\bH[579]\b|poultry|\bbirds?\b|\b[HL]PAI\b|"
+                  r"chicken|duck|waterfowl|veterinar", re.IGNORECASE)
+
+
+def is_ai_title(title: str | None) -> bool:
+    """An AI phrase in the title, or an upper-case "AI" in a title with no
+    avian-influenza cues (where "AI" usually means avian influenza)."""
+    if not title:
+        return False
+    return bool(_AI_TITLE.search(title) or (_BARE_AI.search(title) and not _FLU.search(title)))
+
+
+def for_codes(record: dict) -> list[str]:
+    """FoR codes on a record (``category_for``): the leading digits of each
+    category name ("4602 Artificial Intelligence" -> "4602")."""
+    out = []
+    for c in record.get("category_for") or []:
+        name = c.get("name") if isinstance(c, dict) else str(c)
+        m = re.match(r"\s*(\d{2,6})\b", name or "")
+        if m:
+            out.append(m.group(1))
+    return sorted(set(out))
+
+
+def _int(v) -> int | None:
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def _author_orgs(record: dict) -> dict[str, str]:
+    """{researcher id: first affiliation's GRID id} from ``authors``."""
+    out = {}
+    for a in record.get("authors") or []:
+        if not isinstance(a, dict) or not a.get("researcher_id"):
+            continue
+        for aff in a.get("affiliations") or []:
+            if isinstance(aff, dict) and aff.get("id"):
+                out[a["researcher_id"]] = aff["id"]
+                break
+    return out
+
+
+def _researchers(record: dict) -> list[str]:
+    """Researcher IDs in author order where possible (``authors``), then any
+    extra IDs from ``researchers``."""
+    ids = [a.get("researcher_id") for a in record.get("authors") or [] if isinstance(a, dict)]
+    ids += [x.get("id") for x in record.get("researchers") or [] if isinstance(x, dict)]
+    return list(dict.fromkeys(i for i in ids if i))
+
+
+def _date(record: dict) -> str | None:
+    from greylit.dimensions.records import depad_date
+
+    return depad_date(record.get("date_online")) or depad_date(record.get("date"))
+
+
+def _funders(record: dict) -> list[str]:
+    keys = set()
+    for f in record.get("funders") or []:
+        k = funder_key(f.get("name") if isinstance(f, dict) else f)
+        if k:
+            keys.add(k)
+    for txt in (record.get("acknowledgements"), record.get("funding_section")):
+        if isinstance(txt, list):
+            txt = " ".join(str(t) for t in txt)
+        keys.update(funders_in_text(txt))
+    return sorted(keys)
+
+
+def read_records(paths: Iterable[str | Path]) -> Iterable[dict]:
+    """Records from one or more JSONL files (``.gz`` ok), deduplicated by ID."""
+    import gzip
+
+    seen = set()
+    for p in paths:
+        p = Path(p)
+        opener = gzip.open if p.suffix == ".gz" else open
+        with opener(p, "rt", encoding="utf-8") as fh:
+            for line in fh:
+                if not line.strip():
+                    continue
+                r = json.loads(line)
+                if r.get("id") in seen:
+                    continue
+                seen.add(r.get("id"))
+                yield r
+
+
+def build_pubs(records: Iterable[dict]) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """``(pubs, authorships)`` from raw Dimensions records."""
+    pubs, auth = [], []
+    for r in records:
+        pid = r.get("id")
+        year = _int(r.get("year"))
+        if not pid or year is None:
+            continue
+        codes = for_codes(r)
+        ai_for = bool(AI_FOR & set(codes))
+        ai_title = is_ai_title(r.get("title"))
+        journal = r.get("journal") or {}
+        rids = _researchers(r)
+        n_authors = len(r.get("authors") or []) or len(rids)
+        typ = (r.get("type") or "").lower()
+        funders = _funders(r)
+        pubs.append({
+            "pub_id": pid, "year": year, "date": _date(r), "type": typ,
+            "is_preprint": typ in PREPRINT_TYPES,
+            "journal_id": journal.get("id") if isinstance(journal, dict) else None,
+            "journal_title": journal.get("title") if isinstance(journal, dict) else None,
+            "times_cited": _int(r.get("times_cited")) or 0,
+            "n_authors": n_authors, "n_refs": len(r.get("reference_ids") or []),
+            "has_for": bool(codes), "for_codes": "; ".join(codes),
+            "for_divisions": "; ".join(sorted({c[:2] for c in codes})),
+            "is_ai_for": ai_for, "is_ai_title": ai_title, "is_ai": ai_for or ai_title,
+            "funders": "; ".join(funders), "cg_funded": "coefficient_giving" in funders,
+            "network_funded": bool(funders),
+        })
+        orgs = _author_orgs(r)
+        for pos, rid in enumerate(rids):
+            auth.append({"pub_id": pid, "researcher_id": rid, "position": pos, "org_id": orgs.get(rid)})
+    return pd.DataFrame(pubs), pd.DataFrame(auth, columns=["pub_id", "researcher_id", "position", "org_id"])
+
+
+def build_panel(pubs: pd.DataFrame, authorships: pd.DataFrame, researchers: Iterable[str], *,
+                years: tuple[int, int] = (2016, 2025), max_team: int = 50, persist_min: int = 3,
+                persist_window: int = 5) -> pd.DataFrame:
+    """Balanced researcher x year panel for ``researchers``."""
+    study = set(researchers)
+    y0, y1 = years
+    a = authorships[authorships.researcher_id.isin(study)].merge(pubs, on="pub_id")
+    a = a[(a.year >= y0) & (a.year <= y1)]
+    g = a.groupby(["researcher_id", "year"])
+    agg = pd.DataFrame({
+        "n_pubs": g.size(),
+        "n_preprints": g.is_preprint.sum(),
+        "n_ai": g.is_ai.sum(), "n_ai_for": g.is_ai_for.sum(), "n_ai_title": g.is_ai_title.sum(),
+        "n_with_for": g.has_for.sum(),
+        "citations": g.times_cited.sum(),
+        "n_cg_funded": g.cg_funded.sum(), "n_network_funded": g.network_funded.sum(),
+    })
+    fresh = _freshness(authorships, pubs, study, max_team, persist_min, persist_window)
+    idx = pd.MultiIndex.from_product([sorted(study), range(y0, y1 + 1)], names=["researcher_id", "year"])
+    panel = agg.reindex(idx).join(fresh.reindex(idx)).fillna(0)
+    panel = panel.astype(int).reset_index()
+    panel.insert(panel.columns.get_loc("n_preprints"), "n_pubs_nopreprint", panel.n_pubs - panel.n_preprints)
+    panel["ai_share"] = (panel.n_ai / panel.n_pubs).where(panel.n_pubs > 0)
+    return panel
+
+
+def _freshness(authorships, pubs, study, max_team, persist_min, persist_window) -> pd.DataFrame:
+    small = pubs.loc[pubs.n_authors <= max_team, ["pub_id", "year"]]
+    a = authorships.merge(small, on="pub_id")
+    by_pub = a.groupby("pub_id").researcher_id.apply(list).to_dict()
+    year_of = dict(zip(small.pub_id, small.year))
+    # researcher -> year -> Counter of coauthors
+    joint: dict[str, dict[int, dict[str, int]]] = defaultdict(lambda: defaultdict(lambda: defaultdict(int)))
+    for pid, rids in by_pub.items():
+        y = year_of[pid]
+        for r in rids:
+            if r in study:
+                for o in rids:
+                    if o != r:
+                        joint[r][y][o] += 1
+    rows = []
+    for r, years in joint.items():
+        seen: set[str] = set()
+        for y in sorted(years):
+            co = years[y]
+            prior = defaultdict(int)
+            for py in range(y - persist_window, y):
+                for o, n in years.get(py, {}).items():
+                    prior[o] += n
+            rows.append({"researcher_id": r, "year": y, "n_coauthors": len(co),
+                         "n_new_coauthors": sum(1 for o in co if o not in seen),
+                         "n_repeat_coauthors": sum(1 for o in co if prior.get(o, 0) >= persist_min)})
+            seen |= set(co)
+    cols = ["n_coauthors", "n_new_coauthors", "n_repeat_coauthors"]
+    if not rows:
+        return pd.DataFrame(columns=cols, index=pd.MultiIndex.from_tuples([], names=["researcher_id", "year"]))
+    return pd.DataFrame(rows).set_index(["researcher_id", "year"])[cols]
+
+
+def build_fields(pubs: pd.DataFrame, authorships: pd.DataFrame, researchers: Iterable[str]) -> pd.DataFrame:
+    """Long ``researcher_id, year, division, n`` (FoR 2-digit divisions;
+    a paper with k divisions counts 1/k to each, so rows sum to papers
+    with codes)."""
+    study = set(researchers)
+    p = pubs.loc[pubs.has_for, ["pub_id", "year", "for_divisions"]].copy()
+    p["division"] = p.for_divisions.str.split("; ")
+    p["w"] = 1 / p.division.str.len()
+    p = p.explode("division")
+    a = authorships[authorships.researcher_id.isin(study)].merge(p, on="pub_id")
+    out = a.groupby(["researcher_id", "year", "division"]).w.sum().rename("n").reset_index()
+    return out
+
+
+def researcher_covariates(panel: pd.DataFrame, fields: pd.DataFrame, *, pre: tuple[int, int] = (2016, 2021),
+                          pubs: pd.DataFrame | None = None, authorships: pd.DataFrame | None = None
+                          ) -> pd.DataFrame:
+    """Per researcher, pre-period characteristics for matching: output,
+    AI share, preprint share, citations per paper, coauthors per year,
+    funder-linked papers, first year seen in the data, and the dominant FoR
+    division (plus its share of the researcher's coded papers).
+
+    Career stage proper (first publication year) comes from the Dimensions
+    researcher profile, which the histories don't carry; join it on
+    ``researcher_id``."""
+    a, b = pre
+    pp = panel[(panel.year >= a) & (panel.year <= b)]
+    g = pp.groupby("researcher_id")
+    out = pd.DataFrame({
+        "n_pubs_pre": g.n_pubs.sum(),
+        "pubs_per_year_pre": g.n_pubs.sum() / (b - a + 1),
+        "n_ai_pre": g.n_ai.sum(),
+        "n_preprints_pre": g.n_preprints.sum(),
+        "citations_pre": g.citations.sum(),
+        "coauthors_per_year_pre": g.n_coauthors.mean(),
+        "n_network_funded_pre": g.n_network_funded.sum(),
+        "n_cg_funded_pre": g.n_cg_funded.sum(),
+    })
+    out["ai_share_pre"] = (out.n_ai_pre / out.n_pubs_pre).where(out.n_pubs_pre > 0)
+    out["preprint_share_pre"] = (out.n_preprints_pre / out.n_pubs_pre).where(out.n_pubs_pre > 0)
+    out["cites_per_paper_pre"] = (out.citations_pre / out.n_pubs_pre).where(out.n_pubs_pre > 0)
+    active = panel[panel.n_pubs > 0].groupby("researcher_id").year
+    out["first_year_in_data"] = active.min()
+    out["last_year_in_data"] = active.max()
+    f = fields[(fields.year >= a) & (fields.year <= b)].groupby(["researcher_id", "division"]).n.sum()
+    if len(f):
+        tot = f.groupby(level=0).sum()
+        top = f.sort_values(ascending=False).groupby(level=0).head(1).reset_index(level=1)
+        out["top_division_pre"] = top.division
+        out["top_division_share_pre"] = top.n / tot
+    else:
+        out["top_division_pre"] = None
+        out["top_division_share_pre"] = None
+    if pubs is not None and authorships is not None and "org_id" in authorships:
+        x = authorships[authorships.researcher_id.isin(out.index) & authorships.org_id.notna()]
+        x = x.merge(pubs.loc[(pubs.year >= a) & (pubs.year <= b), ["pub_id"]], on="pub_id")
+        modal = x.groupby(["researcher_id", "org_id"]).size().sort_values(ascending=False)
+        out["org_pre"] = modal.groupby(level=0).head(1).reset_index(level=1).org_id
+    return out.reset_index()
+
+
+def add_profiles(researchers: pd.DataFrame, profiles: Iterable[dict] = (), orgs: Iterable[dict] = (), *,
+                 ref_year: int = 2021) -> pd.DataFrame:
+    """Join Dimensions researcher profiles (``first_publication_year`` ->
+    ``career_age``, years since first publication at ``ref_year``) and
+    organisation records (``types``, ``country_name``) for each
+    researcher's modal pre-period organisation (``org_pre``)."""
+    out = researchers.copy()
+    prof = pd.DataFrame([{"researcher_id": p.get("id"), "first_publication_year": _int(p.get("first_publication_year"))}
+                         for p in profiles], columns=["researcher_id", "first_publication_year"])
+    out = out.merge(prof, on="researcher_id", how="left")
+    out["career_age"] = ref_year - out.first_publication_year
+    org = pd.DataFrame([{"org_pre": o.get("id"),
+                         "org_pre_type": "; ".join(o.get("types") or []) or None,
+                         "org_pre_name": o.get("name"), "org_pre_country": o.get("country_name")}
+                        for o in orgs], columns=["org_pre", "org_pre_type", "org_pre_name", "org_pre_country"])
+    if "org_pre" in out:
+        out = out.merge(org, on="org_pre", how="left")
+    return out
+
+
+def write_panel(out_dir: str | Path, pubs, authorships, panel, fields, meta: dict,
+                researchers: pd.DataFrame | None = None) -> None:
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    pubs.to_parquet(out / "pubs.parquet", index=False)
+    authorships.to_parquet(out / "authorships.parquet", index=False)
+    panel.to_csv(out / "panel.csv", index=False)
+    fields.to_csv(out / "fields.csv", index=False)
+    if researchers is not None:
+        researchers.to_csv(out / "researchers.csv", index=False)
+    (out / "panel_meta.json").write_text(json.dumps(meta, indent=2, default=str), encoding="utf-8")
