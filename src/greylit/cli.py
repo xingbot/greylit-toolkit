@@ -553,19 +553,25 @@ def control() -> None:
 @click.option("--min-pubs", default=3, show_default=True, help="Pre-period publications needed to be eligible.")
 @click.option("--before-year", default=2022, show_default=True, help="Coauthorship counts only before this year.")
 @click.option("--max-team", default=10, show_default=True, help="Ignore joint papers with more authors than this.")
+@click.option("--filter", "row_filter", default=None,
+              help="pandas query on COUNTS_CSV keeping only screened-in candidates, e.g. "
+                   "'total_publications >= 3 and first_publication_year <= 2021'.")
 @click.option("--out", "out_path", required=True, type=click.Path())
 def control_candidates(counts_csv, treated_histories, treated_path, treated_column, min_pubs, before_year,
-                       max_team, out_path) -> None:
+                       max_team, row_filter, out_path) -> None:
     """Label candidates (from a `researcher_counts` pull step) as control,
     coauthor (spillover arm) or ineligible."""
     import pandas as pd
 
-    from greylit.control import build_candidates, read_jsonl
+    from greylit.control import build_candidates
+    from greylit.panel import read_records
 
     t = pd.read_csv(treated_path, dtype=str)
     treated = {x for v in t[treated_column].dropna() for x in str(v).split("; ")}
     counts = pd.read_csv(counts_csv, dtype={"id": str})
-    out = build_candidates(counts, read_jsonl(treated_histories), treated, min_pubs=min_pubs,
+    if row_filter:
+        counts = counts.query(row_filter)
+    out = build_candidates(counts, read_records([treated_histories]), treated, min_pubs=min_pubs,
                            before_year=before_year, max_team=max_team)
     out.to_csv(out_path, index=False)
     click.echo(out["arm"].value_counts().to_string())
@@ -594,13 +600,13 @@ def panel() -> None:
 @click.option("--affiliations", "affiliation_paths", multiple=True, type=click.Path(exists=True, dir_okay=False),
               help="Extra Dimensions JSONL with full author lists (e.g. the venue papers), used only to find "
                    "each researcher's modal pre-period institution when the histories lack affiliations.")
-@click.option("--profiles", "profiles_path", type=click.Path(exists=True, dir_okay=False), default=None,
-              help="JSONL of Dimensions researcher profiles (career age).")
-@click.option("--orgs", "orgs_path", type=click.Path(exists=True, dir_okay=False), default=None,
-              help="JSONL of Dimensions organisations (pre-period institution type).")
+@click.option("--profiles", "profiles_paths", multiple=True, type=click.Path(exists=True, dir_okay=False),
+              help="JSONL of Dimensions researcher profiles (career age). Repeatable.")
+@click.option("--orgs", "orgs_paths", multiple=True, type=click.Path(exists=True, dir_okay=False),
+              help="JSONL of Dimensions organisations (pre-period institution type). Repeatable.")
 @click.option("--out", "out_dir", required=True, type=click.Path(file_okay=False))
 def panel_build(histories, arms_paths, treated_path, keep_arms, years, pre, max_team, min_pubs, affiliation_paths,
-                profiles_path, orgs_path, out_dir) -> None:
+                profiles_paths, orgs_paths, out_dir) -> None:
     """Build pubs, authorships, the researcher-year panel, FoR field counts
     and per-researcher pre-period covariates from Dimensions history JSONL
     files (.jsonl or .jsonl.gz)."""
@@ -638,9 +644,8 @@ def panel_build(histories, arms_paths, treated_path, keep_arms, years, pre, max_
         org_auth = pd.concat([auth, xa]).drop_duplicates(["pub_id", "researcher_id"])
     cov = researcher_covariates(pnl, fields, pre=tuple(pre), pubs=org_pubs, authorships=org_auth)
     res = arms.rename(columns={"id": "researcher_id"}).merge(cov, on="researcher_id", how="left")
-    if profiles_path or orgs_path:
-        res = add_profiles(res, read_records([profiles_path]) if profiles_path else (),
-                           read_records([orgs_path]) if orgs_path else (), ref_year=pre[1])
+    if profiles_paths or orgs_paths:
+        res = add_profiles(res, read_records(profiles_paths), read_records(orgs_paths), ref_year=pre[1])
     res["career_status"] = career_status(res, min_pubs=min_pubs, pre_end=pre[1])
     pnl = pnl.merge(res[["researcher_id", "arm", "career_status"]], on="researcher_id")
     meta = {"histories": list(histories), "arms": dict(arms.arm.value_counts()), "years": list(years),

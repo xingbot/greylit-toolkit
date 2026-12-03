@@ -190,9 +190,10 @@ def where_ids_in(ids, batch: int = RESEARCHER_BATCH) -> list[str]:
 _ENTITY_ID = re.compile(r"\b(grid\.\d+\.[0-9a-f]+|ur\.\d+\.\d+)\b")
 
 
-def ids_in_records(path: Path, fields: list[str]) -> set[str]:
+def ids_in_records(path: Path, fields: list[str], prefix: str | None = None) -> set[str]:
     """Entity IDs (GRID organisation or researcher IDs) found anywhere in
-    the given fields of an earlier pull's records."""
+    the given fields of an earlier pull's records, optionally only those
+    starting with ``prefix`` (e.g. ``grid.``)."""
     out: set[str] = set()
     with open(path, encoding="utf-8") as fh:
         for line in fh:
@@ -200,7 +201,7 @@ def ids_in_records(path: Path, fields: list[str]) -> set[str]:
                 r = json.loads(line)
                 for f in fields:
                     out.update(_ENTITY_ID.findall(json.dumps(r.get(f))))
-    return out
+    return {i for i in out if i.startswith(prefix)} if prefix else out
 
 
 def check_researchers(client: DimensionsClient, ids) -> pd.DataFrame:
@@ -339,7 +340,11 @@ def _filters_for(pull: dict, resolve, out_dir: Path | None = None) -> list[str]:
             return where_ids_in(seen, batch=int(pull.get("batch", PROFILE_BATCH)))
         return where_researchers_in(seen, years)
     if "ids_from_pull" in pull:  # e.g. organisations named in a researchers pull
-        return where_ids_in(ids_in_records(out_dir / f"{pull['ids_from_pull']}.jsonl", list(pull["id_fields"])))
+        found: set[str] = set()
+        srcs = pull["ids_from_pull"] if isinstance(pull["ids_from_pull"], list) else [pull["ids_from_pull"]]
+        for src in srcs:
+            found |= ids_in_records(out_dir / f"{src}.jsonl", list(pull["id_fields"]), pull.get("id_prefix"))
+        return where_ids_in(found, batch=int(pull.get("batch", PROFILE_BATCH)))
     if "journals" in pull or "journals_file" in pull:
         ids = list(pull.get("journals") or [])
         if "journals_file" in pull:
