@@ -418,3 +418,53 @@ def test_query_all_shrinks_pages_on_timeout():
     got = list(c.query_all("where x", page_size=1000))
     assert [r["id"] for r in got] == [r["id"] for r in recs]
     assert sizes[:4] == [1000, 1000, 250, 250] and set(sizes[4:]) == {62}
+
+
+def test_lead_only_researcher_ids():
+    from greylit.dimensions import researcher_ids
+    recs = [{"authors": [{"researcher_id": "ur.f"}, {"researcher_id": "ur.m"}, {"researcher_id": "ur.l"}]},
+            {"authors": [{}, {"researcher_id": "ur.m"}, {"researcher_id": "ur.f"}]},
+            {"authors": [{"researcher_id": "ur.solo"}]}]
+    assert researcher_ids(recs, lead_only=True) == {"ur.f": 2, "ur.l": 1, "ur.solo": 1}
+    assert researcher_ids(recs)["ur.m"] == 2
+
+
+def test_profile_screen_then_filtered_histories(tmp_path):
+    """Screen venue lead authors via researcher profiles (entity CSV), then
+    pull histories for those passing a filter on the profile fields."""
+    from greylit.dimensions import run_pulls
+    out = tmp_path / "dim"
+    out.mkdir()
+    venue = [{"id": "pub.1", "authors": [{"researcher_id": "ur.1.1"}, {"researcher_id": "ur.9.9"},
+                                         {"researcher_id": "ur.2.2"}]},
+             {"id": "pub.2", "authors": [{"researcher_id": "ur.3.3"}, {"researcher_id": "ur.4.4"}]}]
+    (out / "venue.jsonl").write_text("\n".join(json.dumps(r) for r in venue))
+    (tmp_path / "treated.csv").write_text("dimensions\nur.4.4\n")
+    profiles = {"ur.1.1": (2005, 40), "ur.2.2": (2023, 2), "ur.3.3": (2012, 9)}
+
+    class C:
+        n_requests = 0
+
+        def __init__(self):
+            self.searches = []
+
+        def query_all(self, search, source="publications", **kw):
+            self.searches.append((source, search))
+            if source == "researchers":
+                ids = re.findall(r'"(ur\.[^"]+)"', search)
+                return iter([{"id": i, "first_publication_year": profiles[i][0],
+                              "total_publications": profiles[i][1], "research_orgs": ["grid.1"]} for i in ids])
+            return iter([{"id": "pub.9"}])
+
+    c, msgs = C(), []
+    meta = run_pulls({"_base": tmp_path, "output": "dim", "pulls": [
+        {"name": "screen", "source": "researchers", "researchers_from_pull": "venue", "lead_only": True,
+         "exclude_from": "treated.csv"},
+        {"name": "hist", "researchers_from": "screen.csv", "researcher_column": "id",
+         "filter": "total_publications >= 3 and first_publication_year <= 2021", "years": [2016, 2025]}]},
+        client=c, progress=msgs.append)
+    assert c.searches[0] == ("researchers", 'where id in ["ur.1.1", "ur.2.2", "ur.3.3"]')   # ur.9.9 middle, ur.4.4 treated
+    scr = pd.read_csv(out / "screen.csv")
+    assert set(scr.columns) == {"id", "first_publication_year", "total_publications"}  # list fields dropped
+    assert c.searches[1] == ("publications", 'where researchers.id in ["ur.1.1", "ur.3.3"] and year in [2016:2025]')
+    assert meta["screen"]["records"] == 3 and any("[hist] done" in m for m in msgs)

@@ -507,7 +507,7 @@ def dimensions_pull(config_path: str) -> None:
     from greylit.dimensions import DimensionsError, run_pulls
 
     try:
-        results = run_pulls(config_path)
+        results = run_pulls(config_path, progress=lambda m: click.echo(m, err=True))
     except DimensionsError as exc:
         raise click.ClickException(str(exc)) from exc
     for name, meta in results.items():
@@ -591,13 +591,16 @@ def panel() -> None:
 @click.option("--max-team", default=50, show_default=True, help="Ignore papers with more authors for coauthor ties.")
 @click.option("--min-pubs", default=3, show_default=True,
               help="Pre-period publications to count as an incumbent (same rule for every arm).")
+@click.option("--affiliations", "affiliation_paths", multiple=True, type=click.Path(exists=True, dir_okay=False),
+              help="Extra Dimensions JSONL with full author lists (e.g. the venue papers), used only to find "
+                   "each researcher's modal pre-period institution when the histories lack affiliations.")
 @click.option("--profiles", "profiles_path", type=click.Path(exists=True, dir_okay=False), default=None,
               help="JSONL of Dimensions researcher profiles (career age).")
 @click.option("--orgs", "orgs_path", type=click.Path(exists=True, dir_okay=False), default=None,
               help="JSONL of Dimensions organisations (pre-period institution type).")
 @click.option("--out", "out_dir", required=True, type=click.Path(file_okay=False))
-def panel_build(histories, arms_paths, treated_path, keep_arms, years, pre, max_team, min_pubs, profiles_path,
-                orgs_path, out_dir) -> None:
+def panel_build(histories, arms_paths, treated_path, keep_arms, years, pre, max_team, min_pubs, affiliation_paths,
+                profiles_path, orgs_path, out_dir) -> None:
     """Build pubs, authorships, the researcher-year panel, FoR field counts
     and per-researcher pre-period covariates from Dimensions history JSONL
     files (.jsonl or .jsonl.gz)."""
@@ -628,7 +631,12 @@ def panel_build(histories, arms_paths, treated_path, keep_arms, years, pre, max_
     ids = list(arms.id)
     pnl = build_panel(pubs, auth, ids, years=tuple(years), max_team=max_team)
     fields = build_fields(pubs, auth, ids)
-    cov = researcher_covariates(pnl, fields, pre=tuple(pre), pubs=pubs, authorships=auth)
+    org_pubs, org_auth = pubs, auth
+    if affiliation_paths:
+        xp, xa = build_pubs(read_records(affiliation_paths))
+        org_pubs = pd.concat([pubs[["pub_id", "year"]], xp[["pub_id", "year"]]]).drop_duplicates("pub_id")
+        org_auth = pd.concat([auth, xa]).drop_duplicates(["pub_id", "researcher_id"])
+    cov = researcher_covariates(pnl, fields, pre=tuple(pre), pubs=org_pubs, authorships=org_auth)
     res = arms.rename(columns={"id": "researcher_id"}).merge(cov, on="researcher_id", how="left")
     if profiles_path or orgs_path:
         res = add_profiles(res, read_records([profiles_path]) if profiles_path else (),

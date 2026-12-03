@@ -124,3 +124,22 @@ def test_career_status():
     assert list(career_status(r)) == ["incumbent", "thin", "entrant", "possible_id_split", "inactive"]
     assert list(career_status(r.drop(columns="first_publication_year"))) == [
         "incumbent", "thin", "entrant", "entrant", "inactive"]
+
+
+def test_slim_records_use_authors_count():
+    recs = [{"id": "p1", "year": 2019, "title": "x", "type": "article", "authors_count": 120,
+             "researchers": [{"id": "a"}, {"id": "b"}]},
+            {"id": "p2", "year": 2019, "title": "y", "type": "article", "authors_count": 2,
+             "researchers": [{"id": "a"}, {"id": "c"}]}]
+    pubs, auth = build_pubs(recs)
+    assert list(pubs.n_authors) == [120, 2] and len(auth) == 4
+    panel = build_panel(pubs, auth, ["a"], years=(2019, 2019)).iloc[0]
+    assert panel.n_coauthors == 1          # the 120-author paper is not a tie
+
+
+def test_candidates_without_counts():
+    from greylit.control import build_candidates
+    counts = pd.DataFrame({"id": ["x", "y"]})
+    recs = [{"year": 2019, "authors_count": 3, "researchers": [{"id": "t"}, {"id": "x"}]}]
+    out = build_candidates(counts, recs, {"t"}).set_index("id")
+    assert out.loc["x", "arm"] == "coauthor" and out.loc["y", "arm"] == "control"

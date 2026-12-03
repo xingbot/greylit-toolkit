@@ -40,6 +40,7 @@ from __future__ import annotations
 import datetime
 import json
 import re
+import time
 from pathlib import Path
 
 import pandas as pd
@@ -53,6 +54,7 @@ DOI_BATCH = 200
 RESEARCHER_BATCH = 100
 JOURNAL_BATCH = 100
 COUNT_BATCH = 20
+PROFILE_BATCH = 200
 FACET_LIMIT = 1000
 
 
@@ -82,17 +84,38 @@ def where_journals_in(ids, years: tuple[int, int] | None = None, split_years: bo
             for yr in yrs for i in range(0, len(ids), JOURNAL_BATCH)]
 
 
-def researcher_ids(records) -> dict[str, int]:
+def researcher_ids(records, *, lead_only: bool = False) -> dict[str, int]:
     """{researcher id: number of records it appears on} over Dimensions
     publication records (their ``researchers`` field, or the
-    ``researcher_id`` of each author)."""
+    ``researcher_id`` of each author).
+
+    ``lead_only`` keeps only the first and last author of each record (the
+    memo's "corresponding/senior authors"); it needs the ordered ``authors``
+    list, and a record whose lead authors have no researcher ID contributes
+    nothing."""
     out: dict[str, int] = {}
     for r in records:
-        ids = {x.get("id") for x in r.get("researchers") or [] if isinstance(x, dict)}
-        ids |= {a.get("researcher_id") for a in r.get("authors") or [] if isinstance(a, dict)}
+        if lead_only:
+            authors = [a for a in r.get("authors") or [] if isinstance(a, dict)]
+            ids = {a.get("researcher_id") for a in (authors[:1] + authors[-1:])}
+        else:
+            ids = {x.get("id") for x in r.get("researchers") or [] if isinstance(x, dict)}
+            ids |= {a.get("researcher_id") for a in r.get("authors") or [] if isinstance(a, dict)}
         for i in ids - {None, ""}:
             out[i] = out.get(i, 0) + 1
     return out
+
+
+def _jsonl(path: Path):
+    with open(path, encoding="utf-8") as fh:
+        for line in fh:
+            if line.strip():
+                yield json.loads(line)
+
+
+def _id_set(path: Path, column: str) -> set[str]:
+    df = pd.read_csv(path, dtype=str)
+    return {x for v in df[column].dropna() for x in str(v).split("; ")}
 
 
 def count_publications(client: DimensionsClient, ids, years: tuple[int, int] | None = None,
@@ -196,8 +219,16 @@ def check_researchers(client: DimensionsClient, ids) -> pd.DataFrame:
     return pd.DataFrame(rows, columns=["id", "obsolete", "redirect"])
 
 
-def run_pulls(config: dict | str | Path, client: DimensionsClient | None = None) -> dict[str, dict]:
-    """Run every pull in a config; returns ``{name: meta}``."""
+def run_pulls(config: dict | str | Path, client: DimensionsClient | None = None,
+              progress=None) -> dict[str, dict]:
+    """Run every pull in a config; returns ``{name: meta}``.
+
+    ``progress(message)`` (optional) is called as each step starts and
+    finishes, and every few query batches, so a long pull shows where it
+    is. Entity pulls (``source: researchers`` / ``organizations``) also
+    write ``<name>.csv`` with their scalar fields, so later steps can
+    filter on them (``researchers_from: <name>.csv`` + ``filter``)."""
+    say = progress or (lambda msg: None)
     if not isinstance(config, dict):
         p = Path(config)
         config = {**yaml.safe_load(p.read_text(encoding="utf-8")), "_base": p.parent}
@@ -216,12 +247,23 @@ def run_pulls(config: dict | str | Path, client: DimensionsClient | None = None)
     for i, pull in enumerate(config.get("pulls") or []):
         name = pull.get("name") or f"pull_{i + 1}"
         if pull.get("kind") == "researcher_counts":
+            say(f"[{name}] counting researchers' publications")
             results[name] = _researcher_counts(pull, name, client, out_dir, resolve)
+            say(f"[{name}] done: {results[name]['researchers']} researchers")
             continue
         filters = _filters_for(pull, resolve, out_dir)
+        source = pull.get("source", "publications")
+        say(f"[{name}] {len(filters)} queries on {source}")
         n, ids = 0, set()
+        entity_rows = []
+        started = time.monotonic()
+        every = max(1, len(filters) // 20)
         with open(out_dir / f"{name}.jsonl", "w", encoding="utf-8") as fh:
-            for flt in filters:
+            for k, flt in enumerate(filters):
+                if k and k % every == 0:
+                    el = time.monotonic() - started
+                    eta = el / k * (len(filters) - k)
+                    say(f"[{name}] {k}/{len(filters)} queries, {n} records, ~{eta / 60:.0f} min left")
                 for rec in client.query_all(flt, source=pull.get("source", "publications"),
                                             fields=pull.get("fields", fields),
                                             page_size=int(pull.get("page_size", 1000)),
@@ -230,7 +272,12 @@ def run_pulls(config: dict | str | Path, client: DimensionsClient | None = None)
                         continue
                     ids.add(rec.get("id"))
                     fh.write(json.dumps(rec) + "\n")
+                    if source != "publications":
+                        entity_rows.append({k: v for k, v in rec.items() if not isinstance(v, (dict, list))})
                     n += 1
+        if source != "publications":
+            pd.DataFrame(entity_rows).to_csv(out_dir / f"{name}.csv", index=False)
+        say(f"[{name}] done: {n} records")
         meta = {"name": name, "records": n, "queries": filters, "fields": pull.get("fields", fields),
                 "pulled_at_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
                 "requests_so_far": client.n_requests}
@@ -282,6 +329,15 @@ def _filters_for(pull: dict, resolve, out_dir: Path | None = None) -> list[str]:
     if "ids_file" in pull:  # entity IDs, one per line
         lines = resolve(pull["ids_file"]).read_text(encoding="utf-8").splitlines()
         return where_ids_in(x.strip() for x in lines if x.strip() and not x.lstrip().startswith("#"))
+    if "researchers_from_pull" in pull:  # researchers on an earlier pull's records
+        seen = researcher_ids(_jsonl(out_dir / f"{pull['researchers_from_pull']}.jsonl"),
+                              lead_only=bool(pull.get("lead_only")))
+        if pull.get("exclude_from"):
+            excl = _id_set(_find(pull["exclude_from"], resolve, out_dir), pull.get("exclude_column", "dimensions"))
+            seen = {k: v for k, v in seen.items() if k not in excl}
+        if entity:
+            return where_ids_in(seen, batch=int(pull.get("batch", PROFILE_BATCH)))
+        return where_researchers_in(seen, years)
     if "ids_from_pull" in pull:  # e.g. organisations named in a researchers pull
         return where_ids_in(ids_in_records(out_dir / f"{pull['ids_from_pull']}.jsonl", list(pull["id_fields"])))
     if "journals" in pull or "journals_file" in pull:
@@ -314,7 +370,7 @@ def _filters_for(pull: dict, resolve, out_dir: Path | None = None) -> list[str]:
             col = pull.get("researcher_column", "dimensions")
             ids += [x for v in df[col].dropna() for x in str(v).split("; ")]
         if entity:  # researcher profiles: filter on the source's own id
-            return where_ids_in(ids)
+            return where_ids_in(ids, batch=int(pull.get("batch", PROFILE_BATCH)))
         return where_researchers_in(ids, years)
     raise ValueError(f"pull {pull.get('name')!r} needs one of: where, dois, dois_file, dois_from_corpus, researchers, "
                      "researchers_from, journals, journals_file, ids_from_pull (or kind: researcher_counts)")

@@ -160,7 +160,7 @@ def build_pubs(records: Iterable[dict]) -> tuple[pd.DataFrame, pd.DataFrame]:
         ai_title = is_ai_title(r.get("title"))
         journal = r.get("journal") or {}
         rids = _researchers(r)
-        n_authors = len(r.get("authors") or []) or len(rids)
+        n_authors = _int(r.get("authors_count")) or len(r.get("authors") or []) or len(rids)
         typ = (r.get("type") or "").lower()
         funders = _funders(r)
         pubs.append({

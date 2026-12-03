@@ -37,7 +37,11 @@ def coauthor_ties(records: Iterable[dict], treated: set[str], *, before_year: in
         year = r.get("year")
         if not isinstance(year, int) or year >= before_year:
             continue
-        n_authors = len(r.get("authors") or []) or len(r.get("researchers") or [])
+        try:
+            n_authors = int(r.get("authors_count") or 0)
+        except (TypeError, ValueError):
+            n_authors = 0
+        n_authors = n_authors or len(r.get("authors") or []) or len(r.get("researchers") or [])
         if n_authors > max_team:
             continue
         ids = {x.get("id") for x in r.get("researchers") or [] if isinstance(x, dict)}
@@ -57,14 +61,19 @@ def coauthor_ties(records: Iterable[dict], treated: set[str], *, before_year: in
 
 def build_candidates(counts: pd.DataFrame, treated_records: Iterable[dict], treated: set[str], *,
                      min_pubs: int = 3, before_year: int = 2022, max_team: int = 10) -> pd.DataFrame:
-    """Label the candidates in ``counts`` (``id, n_source, n_pubs``) with
+    """Label the candidates in ``counts`` (``id`` plus, if counted,
+    ``n_pubs``; without it every candidate is treated as eligible and the
+    panel's ``career_status`` decides) with
     ``eligible``, ``coauthor_pre``, ``n_joint_pre``, ``treated_partners``
     and ``arm``. Treated researchers are dropped if present."""
     ties = coauthor_ties(treated_records, treated, before_year=before_year, max_team=max_team)
     out = counts[~counts["id"].isin(treated)].merge(ties, on="id", how="left")
     out["n_joint_pre"] = out["n_joint_pre"].fillna(0).astype(int)
     out["treated_partners"] = out["treated_partners"].fillna("")
-    out["eligible"] = out["n_pubs"] >= min_pubs
+    if "n_pubs" in out:
+        out["eligible"] = out["n_pubs"] >= min_pubs
+    else:  # screened by profile only: eligibility is decided in the panel (career_status)
+        out["eligible"] = True
     out["coauthor_pre"] = out["n_joint_pre"] > 0
     out["arm"] = "ineligible"
     out.loc[out.eligible & ~out.coauthor_pre, "arm"] = "control"
