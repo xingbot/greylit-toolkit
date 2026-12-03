@@ -512,7 +512,8 @@ def dimensions_pull(config_path: str) -> None:
         raise click.ClickException(str(exc)) from exc
     for name, meta in results.items():
         if meta.get("kind") == "researcher_counts":
-            click.echo(f"{name:28s} {meta['researchers']:7d} researchers counted ({meta['excluded']} excluded)")
+            click.echo(f"{name:28s} {meta['researchers']:7d} researchers counted ({meta['excluded']} excluded, "
+                       f"{len(meta.get('count_failed') or [])} could not be counted)")
         else:
             click.echo(f"{name:28s} {meta['records']:7d} records  ({len(meta['queries'])} queries)")
 

@@ -241,11 +241,13 @@ class _FacetClient:
     def __init__(self, counts, cap=1000, crowd=0):
         self.counts, self.cap, self.crowd, self.queries, self.n_requests = counts, cap, crowd, [], 0
 
-    def query(self, dsl):
+    def query(self, dsl, timeout_retries=None):
         import re
         self.queries.append(dsl)
         self.n_requests += 1
         ids = re.findall(r'"(ur\.[^"]+)"', dsl)
+        if "researchers.id =" in dsl:  # single-researcher total_count query
+            return {"_stats": {"total_count": self.counts.get(ids[0], 0)}, "publications": []}
         rows = [{"id": i, "count": self.counts[i]} for i in ids if self.counts.get(i)]
         rows += [{"id": f"crowd{k}", "count": 50} for k in range(self.crowd if len(ids) > 1 else 0)]
         rows.sort(key=lambda r: -r["count"])
@@ -325,7 +327,7 @@ def test_count_publications_halves_batches_that_time_out():
     from greylit.dimensions import DimensionsError, count_publications
 
     class Slow(_FacetClient):
-        def query(self, dsl):
+        def query(self, dsl, timeout_retries=None):
             if dsl.count('"ur.') > 2:
                 self.queries.append(dsl)
                 raise DimensionsError("timeout", status=408)
@@ -340,7 +342,7 @@ def test_count_publications_other_errors_propagate():
     from greylit.dimensions import DimensionsError, count_publications
 
     class Bad(_FacetClient):
-        def query(self, dsl):
+        def query(self, dsl, timeout_retries=None):
             raise DimensionsError("bad", status=400)
 
     with pytest.raises(DimensionsError):
@@ -359,3 +361,60 @@ def test_entity_source_filters(tmp_path):
     f = _filters_for({"source": "organizations", "ids_from_pull": "prof",
                       "id_fields": ["current_research_org", "research_orgs"]}, lambda x: tmp_path / x, tmp_path)
     assert f == ['where id in ["grid.21107.35", "grid.38142.3c"]']
+
+
+def test_count_publications_single_researcher_timeouts():
+    """A facet that times out even for two IDs falls back to plain
+    total_count queries; an ID whose count still fails is recorded, not fatal."""
+    from greylit.dimensions import DimensionsError, count_publications
+
+    class Giant(_FacetClient):
+        def query(self, dsl, timeout_retries=None):
+            if "return researchers" in dsl and "ur.giant" in dsl:
+                self.queries.append(dsl)
+                raise DimensionsError("timeout", status=408)
+            if "ur.broken" in dsl:
+                raise DimensionsError("timeout", status=408)
+            return super().query(dsl)
+
+    counts = {"ur.a": 4, "ur.giant": 900, "ur.broken": 7, "ur.b": 1}
+    failed = []
+    got = count_publications(Giant(counts), list(counts), batch=4, failed=failed)
+    assert got == {"ur.a": 4, "ur.giant": 900, "ur.broken": None, "ur.b": 1}
+    assert failed == ["ur.broken"]
+
+
+def test_client_caps_timeout_retries():
+    from greylit.dimensions import DimensionsClient, DimensionsError
+    calls = []
+
+    def transport(method, url, headers, body):
+        if url.endswith("/api/auth"):
+            return 200, {"token": "t"}
+        calls.append(body)
+        return 408, None
+
+    c = DimensionsClient(key="k", base_url="https://x", transport=transport, sleep=lambda s: None)
+    with pytest.raises(DimensionsError) as e:
+        c.query("search publications return researchers", timeout_retries=1)
+    assert e.value.status == 408 and len(calls) == 2
+
+
+def test_query_all_shrinks_pages_on_timeout():
+    from greylit.dimensions import DimensionsClient
+    recs = [{"id": f"pub.{i}"} for i in range(300)]
+    sizes = []
+
+    def transport(method, url, headers, body):
+        if url.endswith("/api/auth"):
+            return 200, {"token": "t"}
+        lim, skip = map(int, re.search(r"limit (\d+) skip (\d+)", body).groups())
+        sizes.append(lim)
+        if lim > 100:
+            return 408, None
+        return 200, {"publications": recs[skip:skip + lim], "_stats": {"total_count": len(recs)}}
+
+    c = DimensionsClient(key="k", base_url="https://x", transport=transport, sleep=lambda s: None)
+    got = list(c.query_all("where x", page_size=1000))
+    assert [r["id"] for r in got] == [r["id"] for r in recs]
+    assert sizes[:4] == [1000, 1000, 250, 250] and set(sizes[4:]) == {62}

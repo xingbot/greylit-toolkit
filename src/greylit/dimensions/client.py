@@ -47,6 +47,9 @@ _PUB_ID = re.compile(r"pub\.\d+")
 Transport = Callable[[str, str, dict, object], tuple[int, dict | None]]
 
 
+MIN_PAGE = 50
+
+
 class DimensionsError(RuntimeError):
     def __init__(self, msg: str = "", status: int | None = None):
         super().__init__(msg)
@@ -129,8 +132,10 @@ class DimensionsClient:
             raise DimensionsError(f"Dimensions authentication failed (HTTP {status}).")
         self._token, self._token_at = data["token"], self._clock()
 
-    def query(self, dsl: str) -> dict:
-        """Run one DSL query (cached if ``cache_dir`` is set)."""
+    def query(self, dsl: str, *, timeout_retries: int | None = None) -> dict:
+        """Run one DSL query (cached if ``cache_dir`` is set).
+        ``timeout_retries`` caps retries of HTTP 408 (server-side timeout)
+        for queries the caller can split or replace instead."""
         cp = self._cache_path(dsl)
         if cp and cp.exists():
             return json.loads(cp.read_text(encoding="utf-8"))
@@ -150,7 +155,9 @@ class DimensionsClient:
             if status == 401:
                 self._token = None  # expired early: log in again
                 continue
-            if status in (408, 429, 500, 502, 503, 504) and attempt < self.max_retries:
+            if status == 408 and timeout_retries is not None and attempt >= timeout_retries:
+                pass
+            elif status in (408, 429, 500, 502, 503, 504) and attempt < self.max_retries:
                 self._sleep(delay)
                 delay = min(delay * 2, 60)
                 continue
@@ -176,7 +183,15 @@ class DimensionsClient:
         total = None
         while True:
             dsl = f"search {source} {search} return {source}[{fields}] limit {page_size} skip {skip}"
-            data = self.query(dsl)
+            try:
+                data = self.query(dsl, timeout_retries=1 if page_size > MIN_PAGE else None)
+            except DimensionsError as exc:
+                # Pages of consortium papers (thousands of authors each) can
+                # time out server-side: retry the same offset with smaller pages.
+                if getattr(exc, "status", None) != 408 or page_size <= MIN_PAGE:
+                    raise
+                page_size = max(MIN_PAGE, page_size // 4)
+                continue
             records = data.get(source) or []
             total = (data.get("_stats") or {}).get("total_count", total)
             dropped += _dropped_ids(data)

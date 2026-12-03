@@ -96,31 +96,46 @@ def researcher_ids(records) -> dict[str, int]:
 
 
 def count_publications(client: DimensionsClient, ids, years: tuple[int, int] | None = None,
-                       batch: int = COUNT_BATCH) -> dict[str, int]:
+                       batch: int = COUNT_BATCH, failed: list | None = None) -> dict[str, int | None]:
     """{researcher id: publications in ``years``}, from the ``researchers``
     facet of a publications search, ``batch`` IDs per query.
 
     A facet returns at most 1000 researchers, ranked by count; in a batch
     whose papers have many coauthors, a target with few papers can fall
-    off the end. Those IDs are re-counted one at a time (a researcher
-    appears on every paper of their own search, so always ranks first);
-    an ID with no publications in the range gets 0."""
+    off the end. Those IDs are re-counted singly. A facet that times out
+    (HTTP 408) is halved; a single researcher is counted with a plain
+    ``total_count`` query instead, which does not aggregate coauthors
+    (facets over consortium papers with thousands of authors time out
+    even for one researcher). An ID that still cannot be counted gets
+    ``None`` and is appended to ``failed``, so one bad ID never stops a
+    long pull. IDs with no publications in the range get 0."""
     ids = sorted({i for i in ids if i})
     yr = f" and year in [{years[0]}:{years[1]}]" if years else ""
-    out: dict[str, int] = {}
+    out: dict[str, int | None] = {}
 
     def facet(chunk) -> dict[str, int]:
         data = client.query(f"search publications where researchers.id in {_quote_list(chunk)}{yr} "
-                            f"return researchers limit {FACET_LIMIT}")
+                            f"return researchers limit {FACET_LIMIT}", timeout_retries=1)
         return {r.get("id"): int(r.get("count") or 0) for r in data.get("researchers") or []}
 
+    def total(x: str) -> int | None:
+        try:
+            data = client.query(f'search publications where researchers.id = "{x}"{yr} '
+                                f"return publications[id] limit 1")
+        except DimensionsError:
+            if failed is not None:
+                failed.append(x)
+            return None
+        return int((data.get("_stats") or {}).get("total_count") or 0)
+
     def count_chunk(chunk) -> None:
+        if len(chunk) == 1:
+            out[chunk[0]] = total(chunk[0])
+            return
         try:
             got = facet(chunk)
         except DimensionsError as exc:
-            # A facet over many prolific researchers can time out server-side
-            # (HTTP 408, still failing after retries): halve the batch.
-            if getattr(exc, "status", None) != 408 or len(chunk) == 1:
+            if getattr(exc, "status", None) != 408:
                 raise
             mid = len(chunk) // 2
             count_chunk(chunk[:mid])
@@ -136,7 +151,7 @@ def count_publications(client: DimensionsClient, ids, years: tuple[int, int] | N
             out.update({x: 0 for x in missing})
             return
         for x in missing:
-            out[x] = facet([x]).get(x, 0)
+            out[x] = total(x)
 
     for i in range(0, len(ids), batch):
         count_chunk(ids[i:i + batch])
@@ -239,11 +254,14 @@ def _researcher_counts(pull: dict, name: str, client: DimensionsClient, out_dir:
         excluded = {x for v in df[col].dropna() for x in str(v).split("; ")}
     ids = sorted(set(seen) - excluded)
     years = tuple(pull["years"]) if pull.get("years") else None
-    counts = count_publications(client, ids, years, batch=int(pull.get("batch", COUNT_BATCH)))
-    out = pd.DataFrame({"id": ids, "n_source": [seen[i] for i in ids], "n_pubs": [counts.get(i, 0) for i in ids]})
+    failed: list[str] = []
+    counts = count_publications(client, ids, years, batch=int(pull.get("batch", COUNT_BATCH)), failed=failed)
+    out = pd.DataFrame({"id": ids, "n_source": [seen[i] for i in ids], "n_pubs": [counts.get(i) for i in ids]})
+    out["n_pubs"] = out["n_pubs"].astype("Int64")
     out.to_csv(out_dir / f"{name}.csv", index=False)
     meta = {"name": name, "kind": "researcher_counts", "source": src.name, "researchers": len(ids),
             "excluded": len(set(seen) & excluded), "years": list(years) if years else None,
+            "count_failed": failed,
             "pulled_at_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
             "requests_so_far": client.n_requests}
     (out_dir / f"{name}.meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
