@@ -607,6 +607,11 @@ def panel() -> None:
 @click.option("--identity", "identity_path", type=click.Path(exists=True, dir_okay=False), default=None,
               help="CSV of identity corrections (researcher_id, action = merge / exclude / flag, target, "
                    "reason): fold split IDs, drop conflated ones, flag e.g. trigger-event authors.")
+@click.option("--ties", "ties_path", type=click.Path(exists=True, dir_okay=False), default=None,
+              help="Checked funding ties (`greylit ties`): adds tie_stated / tie_any per researcher-year, "
+                   "tie_*_pre and first_tie_year_* per researcher, tied_stated / tied_any per paper.")
+@click.option("--allow-unchecked", is_flag=True,
+              help="Use funding ties that have not passed the check (exploratory builds only; recorded in the meta).")
 @click.option("--stance", "stance_path", type=click.Path(exists=True, dir_okay=False), default=None,
               help="Final stance codes from `greylit stance merge` (adds n_aixbio_threat / n_aixbio_defence). "
                    "Refused unless the review checkpoint passed.")
@@ -614,7 +619,8 @@ def panel() -> None:
               help="Use stance codes that have not passed review (exploratory builds only; recorded in the meta).")
 @click.option("--out", "out_dir", required=True, type=click.Path(file_okay=False))
 def panel_build(histories, arms_paths, treated_path, keep_arms, years, pre, max_team, min_pubs, affiliation_paths,
-                profiles_paths, orgs_paths, identity_path, stance_path, allow_unreviewed, out_dir) -> None:
+                profiles_paths, orgs_paths, identity_path, ties_path, allow_unchecked, stance_path, allow_unreviewed,
+                out_dir) -> None:
     """Build pubs, authorships, the researcher-year panel, FoR field counts
     and per-researcher pre-period covariates from Dimensions history JSONL
     files (.jsonl or .jsonl.gz)."""
@@ -650,6 +656,11 @@ def panel_build(histories, arms_paths, treated_path, keep_arms, years, pre, max_
         from greylit.stance import read_final
 
         stance_codes, stance_report = read_final(stance_path, allow_unreviewed=allow_unreviewed)
+    ties_report = None
+    if ties_path:
+        from greylit.funding.ties import load_checked
+
+        ties, ties_report = load_checked(ties_path, allow_unchecked=allow_unchecked)
     pubs, auth = build_pubs(read_records(histories))
     if stance_path:
         pubs = apply_stance(pubs, stance_codes)
@@ -672,6 +683,24 @@ def panel_build(histories, arms_paths, treated_path, keep_arms, years, pre, max_
                     .drop_duplicates(["pub_id", "researcher_id"]))
     cov = researcher_covariates(pnl, fields, pre=tuple(pre), pubs=org_pubs, authorships=org_auth)
     res = arms.rename(columns={"id": "researcher_id"}).merge(cov, on="researcher_id", how="left")
+    if ties_path:
+        from greylit.funding.ties import (
+            TIE_TYPES,
+            pubs_with_ties,
+            tie_covariates,
+            tie_panel,
+        )
+
+        if identity is not None:  # ties coded against a split ID count for the merged person
+            m = identity[identity.action == "merge"]
+            ties = ties.assign(researcher_id=ties.researcher_id.replace(dict(zip(m.researcher_id, m.target))))
+        pnl = pnl.merge(tie_panel(ties, tuple(years)), on=["researcher_id", "year"], how="left")
+        for c in ("tie_stated", "tie_any"):
+            pnl[c] = pnl[c].fillna(False).astype(bool)
+        res = res.merge(tie_covariates(ties, tuple(years), tuple(pre)), on="researcher_id", how="left")
+        for c in [f"tie_{t}_pre" for t in TIE_TYPES] + ["tie_any_pre"]:
+            res[c] = res[c].fillna(False).astype(bool)
+        pubs = pubs_with_ties(pubs, auth, ties, tuple(years))
     if profiles_paths or orgs_paths:
         res = add_profiles(res, read_records(profiles_paths), read_records(orgs_paths), ref_year=pre[1])
     res["career_status"] = career_status(res, min_pubs=min_pubs, pre_end=pre[1])
@@ -682,6 +711,8 @@ def panel_build(histories, arms_paths, treated_path, keep_arms, years, pre, max_
             "min_pubs": min_pubs, "ai_title_version": AI_TITLE_VERSION,
             "identity": ({"file": str(identity_path), **identity.action.value_counts().to_dict()}
                          if identity is not None else None),
+            "ties": ({"file": str(ties_path), "status": ties_report["status"], "confirmed": ties_report["confirmed"],
+                      "allow_unchecked": allow_unchecked} if ties_report else None),
             "stance": ({"file": str(stance_path), "status": stance_report.get("status"),
                         "kappa_auto_vs_human": stance_report.get("kappa_auto_vs_human"),
                         "allow_unreviewed": allow_unreviewed} if stance_report else None),
@@ -867,3 +898,71 @@ def stance_merge(auto_path, review_paths, min_kappa, out_path) -> None:
                f"(n={report['n_double_coded']})")
     for p in report["problems"]:
         click.echo(f"  - {p}", err=True)
+
+
+@main.group()
+def ties() -> None:
+    """Hand-coded funding ties (stated / institutional / network), with a
+    second-coder check before the panel uses them. Order: seed (or
+    template) -> [team codes and checks] -> check -> panel build --ties."""
+
+
+@ties.command("template")
+@click.option("--out", "out_path", required=True, type=click.Path(dir_okay=False), help=".csv or .xlsx")
+def ties_template(out_path) -> None:
+    """An empty ties file with the right columns."""
+    from greylit.funding.ties import template
+
+    df = template()
+    df.to_excel(out_path, index=False) if str(out_path).endswith(".xlsx") else df.to_csv(out_path, index=False)
+    click.echo(f"wrote {out_path}")
+
+
+@ties.command("seed")
+@click.argument("histories", nargs=-1, required=True, type=click.Path(exists=True, dir_okay=False))
+@click.option("--arms", "arms_paths", multiple=True, type=click.Path(exists=True, dir_okay=False),
+              help="Restrict to researchers in these arms files (column `id`). Repeatable.")
+@click.option("--identity", "identity_path", type=click.Path(exists=True, dir_okay=False), default=None,
+              help="Identity corrections: merged IDs are rewritten to their target.")
+@click.option("--out", "out_path", required=True, type=click.Path(dir_okay=False), help=".xlsx or .csv")
+def ties_seed(histories, arms_paths, identity_path, out_path) -> None:
+    """Propose `stated` ties from acknowledgement and funding text that
+    names a known funder (greylit.funding.grants.FUNDERS). Every row still
+    needs a coder and a checker."""
+    import pandas as pd
+
+    from greylit.funding.ties import seed_from_records
+    from greylit.panel import read_identity, read_records
+
+    ids = None
+    if arms_paths:
+        ids = set().union(*(set(pd.read_csv(p, dtype=str)["id"].dropna()) for p in arms_paths))
+    df = seed_from_records(read_records(histories), researcher_ids=ids)
+    if identity_path:
+        m = read_identity(identity_path)
+        m = m[m.action == "merge"]
+        df["researcher_id"] = df.researcher_id.replace(dict(zip(m.researcher_id, m.target)))
+    df.to_excel(out_path, index=False) if str(out_path).endswith(".xlsx") else df.to_csv(out_path, index=False)
+    named = df.researcher_id != ""
+    click.echo(f"{len(df)} proposed ties ({int(named.sum())} assigned to a researcher, "
+               f"{int((~named).sum())} to assign) -> {out_path}")
+    if len(df):
+        click.echo(df.funder.value_counts().to_string())
+
+
+@ties.command("check")
+@click.argument("ties_path", type=click.Path(exists=True, dir_okay=False))
+def ties_check(ties_path) -> None:
+    """The checkpoint: validate the file and report what still needs
+    checking. Writes <file>.checkpoint.json."""
+    from greylit.funding.ties import check_ties, read_ties, write_checkpoint
+
+    report = check_ties(read_ties(ties_path))
+    cp = write_checkpoint(ties_path, report)
+    click.echo(f"status: {report['status']}; {report['confirmed']} confirmed, {report['rejected']} rejected "
+               f"of {report['rows']} rows; {report['researchers']} researchers -> {cp}")
+    for p in report["problems"]:
+        click.echo(f"  - {p}", err=True)
+    if report["funders_not_in_registry"]:
+        click.echo(f"  note: funders not in the registry (kept as typed): {report['funders_not_in_registry']}",
+                   err=True)
