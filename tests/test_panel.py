@@ -143,3 +143,15 @@ def test_candidates_without_counts():
     recs = [{"year": 2019, "authors_count": 3, "researchers": [{"id": "t"}, {"id": "x"}]}]
     out = build_candidates(counts, recs, {"t"}).set_index("id")
     assert out.loc["x", "arm"] == "coauthor" and out.loc["y", "arm"] == "control"
+
+
+def test_write_panel_without_parquet_engine(tmp_path, monkeypatch):
+    from greylit.panel import write_panel
+
+    def no_engine(self, *a, **k):
+        raise ImportError("no pyarrow")
+    monkeypatch.setattr(pd.DataFrame, "to_parquet", no_engine)
+    df = pd.DataFrame({"pub_id": ["p1"], "year": [2019]})
+    write_panel(tmp_path, df, df, df, df, {})
+    assert (tmp_path / "pubs.csv.gz").exists() and (tmp_path / "authorships.csv.gz").exists()
+    assert pd.read_csv(tmp_path / "pubs.csv.gz").pub_id.tolist() == ["p1"]

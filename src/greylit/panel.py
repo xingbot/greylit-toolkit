@@ -352,8 +352,11 @@ def write_panel(out_dir: str | Path, pubs, authorships, panel, fields, meta: dic
                 researchers: pd.DataFrame | None = None) -> None:
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    pubs.to_parquet(out / "pubs.parquet", index=False)
-    authorships.to_parquet(out / "authorships.parquet", index=False)
+    for name, df in (("pubs", pubs), ("authorships", authorships)):
+        try:
+            df.to_parquet(out / f"{name}.parquet", index=False)
+        except ImportError:  # no parquet engine installed: compressed CSV instead
+            df.to_csv(out / f"{name}.csv.gz", index=False)
     panel.to_csv(out / "panel.csv", index=False)
     fields.to_csv(out / "fields.csv", index=False)
     if researchers is not None:
