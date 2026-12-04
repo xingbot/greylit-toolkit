@@ -41,3 +41,12 @@ groups:
   coauthor:            # spillover arm: pre-2022 coauthors of treated researchers
     treated: "arm == 'coauthor' and career_status == 'incumbent'"
     spec: *main
+  bio_origin_broadfield:   # robustness: broad field groups instead of exact FoR division (matches more prolific biologists)
+    treated: "arm == 'treated' and career_status == 'incumbent' and ai_share_pre < 0.2"
+    spec:
+      <<: *main
+      top_division:
+        map: {"30": life, "31": life, "32": life, "34": life, "41": life, "33": health, "42": health,
+              "35": social, "44": social, "48": social, "36": humanities, "43": humanities, "47": humanities,
+              "50": humanities, "40": computing, "46": computing, "49": computing, "51": computing}
+        default: other

@@ -116,5 +116,5 @@ def test_example_design_parses():
 
     import yaml
     d = yaml.safe_load(Path("docs/examples/matching.aixbio.yaml").read_text())
-    assert set(d["groups"]) == {"bio_origin", "ai_origin", "ai_origin_loose", "coauthor"}
+    assert set(d["groups"]) == {"bio_origin", "ai_origin", "ai_origin_loose", "coauthor", "bio_origin_broadfield"}
     assert d["groups"]["ai_origin_loose"]["spec"]["n_pubs_pre"] == [2.5, 10, "inf"]
