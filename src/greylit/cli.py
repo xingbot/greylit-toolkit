@@ -613,6 +613,7 @@ def panel_build(histories, arms_paths, treated_path, keep_arms, years, pre, max_
     import pandas as pd
 
     from greylit.panel import (
+        AI_TITLE_VERSION,
         add_profiles,
         build_fields,
         build_panel,
@@ -652,7 +653,7 @@ def panel_build(histories, arms_paths, treated_path, keep_arms, years, pre, max_
     res["career_status"] = career_status(res, min_pubs=min_pubs, pre_end=pre[1])
     pnl = pnl.merge(res[["researcher_id", "arm", "career_status"]], on="researcher_id")
     meta = {"histories": list(histories), "arms": dict(arms.arm.value_counts()), "years": list(years),
-            "min_pubs": min_pubs,
+            "min_pubs": min_pubs, "ai_title_version": AI_TITLE_VERSION,
             "career_status": {f"{a}/{c}": int(n) for (a, c), n in res.groupby(["arm", "career_status"]).size().items()},
             "pre": list(pre), "max_team": max_team, "pubs": len(pubs),
             "pubs_with_for": int(pubs.has_for.sum()) if len(pubs) else 0}

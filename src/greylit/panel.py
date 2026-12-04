@@ -53,6 +53,27 @@ _AI_TITLE = re.compile(
     r"large language models?|language models?|llms?|gpt-?\d*|chatgpt|foundation models?|generative ai|"
     r"transformers? model|reinforcement learning|computer vision|natural language processing)\b",
     re.IGNORECASE)
+# v2 additions (checked by hand on treated titles: ~58/60 precise). Left out
+# on purpose: "online/active learning" (remote and classroom teaching in the
+# medical-ethics venues), bare "diffusion model" (diffusion of innovations),
+# "red teaming" (a biosecurity exercise long before AI), "predictive models"
+# (statistical epidemiology).
+_AI_TITLE_V2 = re.compile(
+    r"\b((?:federated|representation|contrastive|continual|self-supervised|semi-supervised|unsupervised|"
+    r"few-shot|zero-shot|multi-instance|multiple[- ]instance|metric|manifold|ensemble|"
+    r"transfer|multi-task|imitation|bayesian deep|deep active) learning|"
+    r"deep (?:\w+ ){0,2}(?:networks?|models?|clustering|prompt|generative|reinforcement)|"
+    r"graph neural networks?|gnns?|convolutional (?:neural )?networks?|cnns?|recurrent neural|lstm|"
+    r"(?:vision|graph|protein) transformers?|transformer-based|"
+    r"generative (?:models?|adversarial|pre-?trained|design tools?)|gans?|variational autoencoders?|autoencoders?|"
+    r"(?:denoising|latent|text-to-image|score-based) diffusion|diffusion (?:generative|probabilistic) models?|"
+    r"alphafold\d?|rosettafold|esmfold|protein language|structure prediction networks?|"
+    r"prompt(?:ing| tuning| engineering)|in-context learning|fine-?tun(?:ing|ed) (?:\w+ ){0,3}models?|"
+    r"chain[- ]of[- ]thought|speculative decoding|jailbreak\w*|mechanistic interpretability|ai alignment|"
+    r"agentic|ai agents?|autonomous agents?|multi-agent (?:systems?|reinforcement)|"
+    r"algorithmic (?:bias|fairness|decision[- ]making)|knowledge graph embeddings?|frontier (?:ai|models?))\b",
+    re.IGNORECASE)
+AI_TITLE_VERSION = 2
 PREPRINT_TYPES = {"preprint"}
 
 
@@ -66,7 +87,8 @@ def is_ai_title(title: str | None) -> bool:
     avian-influenza cues (where "AI" usually means avian influenza)."""
     if not title:
         return False
-    return bool(_AI_TITLE.search(title) or (_BARE_AI.search(title) and not _FLU.search(title)))
+    return bool(_AI_TITLE.search(title) or _AI_TITLE_V2.search(title)
+                or (_BARE_AI.search(title) and not _FLU.search(title)))
 
 
 def for_codes(record: dict) -> list[str]:
@@ -165,6 +187,7 @@ def build_pubs(records: Iterable[dict]) -> tuple[pd.DataFrame, pd.DataFrame]:
         funders = _funders(r)
         pubs.append({
             "pub_id": pid, "year": year, "date": _date(r), "type": typ,
+            "title": r.get("title"), "doi": r.get("doi"),
             "is_preprint": typ in PREPRINT_TYPES,
             "journal_id": journal.get("id") if isinstance(journal, dict) else None,
             "journal_title": journal.get("title") if isinstance(journal, dict) else None,

@@ -20,6 +20,16 @@ def test_ai_title_rules():
     assert not is_ai_title("Said the bonsai gardener")      # 'ai' inside a word / lower case
     assert not is_ai_title("Gain-of-function policy")
     assert not is_ai_title(None)
+    # v2 vocabulary
+    assert is_ai_title("Advances and Open Problems in Federated Learning")
+    assert is_ai_title("Accurate structure prediction of biomolecular interactions with AlphaFold 3")
+    assert is_ai_title("Prototypical Graph Contrastive Learning")
+    # deliberately not AI
+    assert not is_ai_title("Online learning for medical students during COVID-19")
+    assert not is_ai_title("Active learning in bioethics teaching")
+    assert not is_ai_title("A diffusion model of policy innovation")
+    assert not is_ai_title("Red teaming biosecurity exercises")
+    assert not is_ai_title("Predictive models of influenza spread")
 
 
 def test_for_codes():
