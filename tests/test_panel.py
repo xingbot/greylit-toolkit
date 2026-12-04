@@ -155,3 +155,25 @@ def test_write_panel_without_parquet_engine(tmp_path, monkeypatch):
     write_panel(tmp_path, df, df, df, df, {})
     assert (tmp_path / "pubs.csv.gz").exists() and (tmp_path / "authorships.csv.gz").exists()
     assert pd.read_csv(tmp_path / "pubs.csv.gz").pub_id.tolist() == ["p1"]
+
+
+def test_affiliations_survive_overlap_with_slim_histories(tmp_path):
+    """A venue paper that is also in the slim histories must keep the
+    venue copy's affiliation for org_pre."""
+    from click.testing import CliRunner
+
+    from greylit.cli import main
+    slim = [{"id": "p1", "year": 2019, "title": "x", "type": "article", "authors_count": 2,
+             "researchers": [{"id": "c"}, {"id": "d"}]},
+            {"id": "p2", "year": 2020, "title": "y", "type": "article", "authors_count": 1,
+             "researchers": [{"id": "c"}]}]
+    venue = [{"id": "p1", "year": 2019, "authors": [
+        {"researcher_id": "c", "affiliations": [{"id": "grid.7"}]}, {"researcher_id": "d"}]}]
+    (tmp_path / "h.jsonl").write_text("\n".join(json.dumps(r) for r in slim))
+    (tmp_path / "v.jsonl").write_text("\n".join(json.dumps(r) for r in venue))
+    (tmp_path / "arms.csv").write_text("id,arm\nc,control\n")
+    r = CliRunner().invoke(main, ["panel", "build", str(tmp_path / "h.jsonl"), "--arms", str(tmp_path / "arms.csv"),
+                                  "--affiliations", str(tmp_path / "v.jsonl"), "--out", str(tmp_path / "out")])
+    assert r.exit_code == 0, r.output
+    res = pd.read_csv(tmp_path / "out" / "researchers.csv")
+    assert res.org_pre.tolist() == ["grid.7"]

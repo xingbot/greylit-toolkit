@@ -641,7 +641,10 @@ def panel_build(histories, arms_paths, treated_path, keep_arms, years, pre, max_
     if affiliation_paths:
         xp, xa = build_pubs(read_records(affiliation_paths))
         org_pubs = pd.concat([pubs[["pub_id", "year"]], xp[["pub_id", "year"]]]).drop_duplicates("pub_id")
-        org_auth = pd.concat([auth, xa]).drop_duplicates(["pub_id", "researcher_id"])
+        # Affiliation-bearing rows first: slim history records have none, and
+        # the same paper often appears in both inputs.
+        org_auth = (pd.concat([xa, auth]).sort_values("org_id", na_position="last", kind="stable")
+                    .drop_duplicates(["pub_id", "researcher_id"]))
     cov = researcher_covariates(pnl, fields, pre=tuple(pre), pubs=org_pubs, authorships=org_auth)
     res = arms.rename(columns={"id": "researcher_id"}).merge(cov, on="researcher_id", how="left")
     if profiles_paths or orgs_paths:
