@@ -90,7 +90,7 @@ def test_run_design_and_cli(tmp_path):
     assert set(m[m.treated].researcher_id) <= set(_researchers().query("arm == 'treated'").researcher_id)
     strata = m.loc[m.matched, "stratum"]
     assert strata.str.contains(r"\(30\.0, inf\]").any()                # "inf" parsed from YAML
-    assert strata.str.contains(r" \| (31|46) \| ").all()                 # int_str: "46", not "46.0"
+    assert strata.str.contains(r" \| (?:31|46) \| ").all()                 # int_str: "46", not "46.0"
     assert res["co"]["summary"]["k"] == 1
     (tmp_path / "r.csv").write_text(_researchers().to_csv(index=False))
     (tmp_path / "d.yaml").write_text(yaml.safe_dump(DESIGN))
