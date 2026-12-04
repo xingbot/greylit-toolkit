@@ -1,0 +1,43 @@
+# Matching design for the AIxBio treated-vs-control comparison
+# (`greylit match cem panel/researchers.csv --design matching.aixbio.yaml --out match/`).
+# Coarsened exact matching on pre-period (2016-2021) characteristics;
+# incumbents only (>= 3 pre-period publications, the same rule for every
+# arm). Bins are right-closed; "inf" is infinity.
+seed: 2021
+k: 5
+controls: "arm == 'control' and career_status == 'incumbent'"
+derive:                    # named transforms only (log, log1p, int_str)
+  log_pubs_pre: {log: n_pubs_pre}
+  top_division: {int_str: top_division_pre}   # FoR division "31", not 31.0
+balance: [log_pubs_pre, cites_per_paper_pre, top_division, career_age, org_pre_type, ai_share_pre]
+
+_main_spec: &main
+  n_pubs_pre: [2.5, 5, 10, 20, 35, 50, 80, 120, 200, inf]
+  cites_per_paper_pre: [-0.001, 5, 15, 40, inf]
+  top_division: category
+  career_age: [-inf, 5, 10, 20, inf]
+  org_pre_type: {map: {Education: Academic, Healthcare: Healthcare, Government: Government}, default: Other}
+  ai_share_pre: [-0.001, 0, 0.05, 0.1, 0.2, 1.0]
+
+# AI-origin treated are matched more coarsely (computing-heavy controls are
+# rare); AI share is binned finely so it stays balanced.
+_ai_spec: &ai
+  n_pubs_pre: [2.5, 10, inf]
+  cites_per_paper_pre: [-0.001, 15, inf]
+  career_age: [-inf, 10, inf]
+  top_division: {map: {"46": CS}, default: nonCS}
+  ai_share_pre: [-0.001, 0.1, 0.2, 0.3, 0.5, 0.7, 0.9, 1.0]
+
+groups:
+  bio_origin:          # treated incumbents with < 20% AI papers pre-2022
+    treated: "arm == 'treated' and career_status == 'incumbent' and ai_share_pre < 0.2"
+    spec: *main
+  ai_origin:           # treated incumbents with >= 20% AI papers pre-2022
+    treated: "arm == 'treated' and career_status == 'incumbent' and ai_share_pre >= 0.2"
+    spec: *ai
+  ai_origin_loose:     # robustness: matches every AI-origin researcher, looser AI-share balance
+    treated: "arm == 'treated' and career_status == 'incumbent' and ai_share_pre >= 0.2"
+    spec: {<<: *ai, ai_share_pre: [-0.001, 0.2, 0.5, 1.0]}
+  coauthor:            # spillover arm: pre-2022 coauthors of treated researchers
+    treated: "arm == 'coauthor' and career_status == 'incumbent'"
+    spec: *main

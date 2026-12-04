@@ -57,3 +57,64 @@ def test_balance_improves():
     b = balance(m, ["pubs", "field"], spec={"pubs": [0, 10, 20, 30, 40], "field": "category"}).set_index("covariate")
     assert abs(b.loc["pubs", "after"]) < abs(b.loc["pubs", "before"])
     assert b.loc["__L1__", "after"] < 1e-9                       # exact on the coarsened grid
+
+
+def _researchers():
+    rng = np.random.default_rng(3)
+    n = 300
+    arm = np.array(["control"] * 260 + ["treated"] * 30 + ["coauthor"] * 10)
+    return pd.DataFrame({
+        "researcher_id": [f"ur.{i}" for i in range(n)], "arm": arm, "career_status": "incumbent",
+        "n_pubs_pre": rng.integers(3, 60, n), "top_division_pre": rng.choice([31.0, 46.0], n),
+        "ai_share_pre": np.where(arm == "treated", rng.uniform(0, 0.6, n), rng.uniform(0, 0.3, n)),
+    })
+
+
+DESIGN = {"seed": 1, "k": 2, "controls": "arm == 'control' and career_status == 'incumbent'",
+          "derive": {"div": {"int_str": "top_division_pre"}, "lp": {"log": "n_pubs_pre"}},
+          "groups": {
+              "bio": {"treated": "arm == 'treated' and ai_share_pre < 0.2",
+                      "spec": {"n_pubs_pre": [2.5, 10, 30, "inf"], "div": "category", "ai_share_pre": [-0.001, 0.1, 0.2]}},
+              "co": {"treated": "arm == 'coauthor'", "spec": {"div": "category"}, "k": 1}}}
+
+
+def test_run_design_and_cli(tmp_path):
+    import yaml
+    from click.testing import CliRunner
+
+    from greylit.cli import main
+    from greylit.matching import run_design
+    res = run_design(_researchers(), DESIGN)
+    assert set(res) == {"bio", "co"}
+    m = res["bio"]["matched"]
+    assert set(m[m.treated].researcher_id) <= set(_researchers().query("arm == 'treated'").researcher_id)
+    strata = m.loc[m.matched, "stratum"]
+    assert strata.str.contains(r"\(30\.0, inf\]").any()                # "inf" parsed from YAML
+    assert strata.str.contains(r" \| (31|46) \| ").all()                 # int_str: "46", not "46.0"
+    assert res["co"]["summary"]["k"] == 1
+    (tmp_path / "r.csv").write_text(_researchers().to_csv(index=False))
+    (tmp_path / "d.yaml").write_text(yaml.safe_dump(DESIGN))
+    r = CliRunner().invoke(main, ["match", "cem", str(tmp_path / "r.csv"), "--design", str(tmp_path / "d.yaml"),
+                                  "--out", str(tmp_path / "out")])
+    assert r.exit_code == 0, r.output
+    cohort = pd.read_csv(tmp_path / "out" / "cohort.csv")
+    assert set(cohort.group) == {"bio", "co"} and set(cohort.role) == {"treated", "control"}
+
+
+def test_run_design_rejects_unknown_transform_and_overlap():
+    import pytest
+
+    from greylit.matching import run_design
+    with pytest.raises(ValueError, match="unknown transform"):
+        run_design(_researchers(), {**DESIGN, "derive": {"x": {"__import__": "os"}}})
+    with pytest.raises(ValueError, match="both treated and control"):
+        run_design(_researchers(), {**DESIGN, "groups": {"bad": {"treated": "arm == 'control'", "spec": {}}}})
+
+
+def test_example_design_parses():
+    from pathlib import Path
+
+    import yaml
+    d = yaml.safe_load(Path("docs/examples/matching.aixbio.yaml").read_text())
+    assert set(d["groups"]) == {"bio_origin", "ai_origin", "ai_origin_loose", "coauthor"}
+    assert d["groups"]["ai_origin_loose"]["spec"]["n_pubs_pre"] == [2.5, 10, "inf"]

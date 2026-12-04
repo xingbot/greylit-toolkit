@@ -668,3 +668,48 @@ def panel_build(histories, arms_paths, treated_path, keep_arms, years, pre, max_
     silent = res[res.n_pubs_pre.fillna(0) == 0]
     if len(silent):
         click.echo(f"Note: {len(silent)} researchers have no pre-period publications in the histories.", err=True)
+
+
+@main.group()
+def match() -> None:
+    """Matched comparison groups."""
+
+
+@match.command("cem")
+@click.argument("researchers_csv", type=click.Path(exists=True, dir_okay=False))
+@click.option("--design", "design_path", required=True, type=click.Path(exists=True, dir_okay=False),
+              help="YAML matching design (see docs/examples/matching.aixbio.yaml).")
+@click.option("--out", "out_dir", required=True, type=click.Path(file_okay=False))
+def match_cem(researchers_csv, design_path, out_dir) -> None:
+    """Coarsened exact matching for each group in a design file. Writes,
+    per group, the matched table (strata, CEM weights), k:1 pairs and a
+    balance table, plus cohort.csv (all groups, long) and summary.json."""
+    import json
+
+    import pandas as pd
+    import yaml
+
+    from greylit.matching import run_design
+
+    design = yaml.safe_load(Path(design_path).read_text(encoding="utf-8"))
+    res = pd.read_csv(researchers_csv, dtype={"researcher_id": str})
+    results = run_design(res, design)
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    cohort = []
+    for name, r in results.items():
+        r["matched"].to_csv(out / f"{name}_matched.csv", index=False)
+        r["pairs"].to_csv(out / f"{name}_pairs.csv", index=False)
+        r["balance"].to_csv(out / f"{name}_balance.csv", index=False)
+        m = r["matched"]
+        m = m[m.matched]
+        cohort.append(pd.DataFrame({"group": name, "researcher_id": m.researcher_id,
+                                    "role": m.treated.map({True: "treated", False: "control"}),
+                                    "stratum": m.stratum, "cem_weight": m.cem_weight}))
+        s = r["summary"]
+        click.echo(f"{name:18s} {s['matched_treated']:4d}/{s['treated']:<4d} treated matched, "
+                   f"{s['matched_controls']:6d} controls, {s['strata']:3d} strata, "
+                   f"max |balance| {s['max_abs_balance_after']:.2f}")
+    pd.concat(cohort).to_csv(out / "cohort.csv", index=False)
+    (out / "summary.json").write_text(json.dumps({n: r["summary"] for n, r in results.items()} |
+                                                 {"_design": design}, indent=2, default=str), encoding="utf-8")

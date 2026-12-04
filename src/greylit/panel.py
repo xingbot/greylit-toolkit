@@ -202,20 +202,88 @@ def build_pubs(records: Iterable[dict]) -> tuple[pd.DataFrame, pd.DataFrame]:
         orgs = _author_orgs(r)
         for pos, rid in enumerate(rids):
             auth.append({"pub_id": pid, "researcher_id": rid, "position": pos, "org_id": orgs.get(rid)})
-    return pd.DataFrame(pubs), pd.DataFrame(auth, columns=["pub_id", "researcher_id", "position", "org_id"])
+    pubs_df = assign_versions(pd.DataFrame(pubs))
+    return pubs_df, pd.DataFrame(auth, columns=["pub_id", "researcher_id", "position", "org_id"])
+
+
+def _title_key(t) -> str | None:
+    """Normalised title for version matching, or None when too short or
+    generic to identify a work ("Introduction", "Yellow fever")."""
+    if not isinstance(t, str):
+        return None
+    k = re.sub(r"[^a-z0-9]+", " ", t.lower()).strip()
+    k = re.sub(r"^(addendum|erratum|correction|author correction|publisher correction|retraction)( to)? ", "", k)
+    return k if len(k) >= 25 and len(k.split()) >= 4 else None
+
+
+def assign_versions(pubs: pd.DataFrame, *, max_gap: int = 2) -> pd.DataFrame:
+    """Add ``work_id``: records sharing a normalised title within
+    ``max_gap`` years (a preprint and its journal or proceedings version,
+    the same editorial in several journals, a correction) get the ID of
+    the earliest record, which dates the work by first availability.
+    Records without a usable title are their own work."""
+    out = pubs.copy()
+    out["work_id"] = out["pub_id"]
+    if "title" not in out or out.empty:
+        return out
+    key = out["title"].map(_title_key)
+    has = key.notna()
+    sub = out.loc[has, ["pub_id", "year"]].assign(key=key[has]).sort_values(["key", "year", "pub_id"])
+    work, cur_key, cur_id, cur_year = {}, None, None, None
+    for pid, year, k in zip(sub.pub_id, sub.year, sub.key):
+        if k != cur_key or year - cur_year > max_gap:
+            cur_key, cur_id, cur_year = k, pid, year
+        work[pid] = cur_id
+    out.loc[has, "work_id"] = out.loc[has, "pub_id"].map(work)
+    return out
+
+
+def collapse_versions(pubs: pd.DataFrame, authorships: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Works instead of records: one row per ``work_id`` (earliest year,
+    flags true if any version has them, highest citation count, all FoR
+    codes) and authorships mapped to works without duplicates. Without a
+    ``work_id`` column, returns the inputs unchanged."""
+    if "work_id" not in pubs or (pubs.work_id == pubs.pub_id).all():
+        return pubs, authorships
+    flags = [c for c in ("is_ai", "is_ai_for", "is_ai_title", "has_for", "cg_funded", "network_funded")
+             if c in pubs]
+    keep = ["year", "times_cited", "n_authors", "is_preprint", *flags]
+    if "for_divisions" in pubs:
+        keep.append("for_divisions")
+    size = pubs.groupby("work_id").pub_id.transform("size")
+    single = pubs.loc[size == 1, ["work_id", *keep]].assign(n_versions=1)
+    multi = pubs[size > 1]
+    g = multi.groupby("work_id")
+    agg = g.agg(year=("year", "min"), times_cited=("times_cited", "max"), n_authors=("n_authors", "max"),
+                n_versions=("pub_id", "size"), **{f: (f, "any") for f in flags})
+    agg["is_preprint"] = g.is_preprint.all()          # preprint only, never published
+    if "for_divisions" in pubs:
+        agg["for_divisions"] = g.for_divisions.agg(
+            lambda s: "; ".join(sorted({d for v in s.dropna() for d in str(v).split("; ") if d})))
+    works = pd.concat([single, agg.reset_index()], ignore_index=True).rename(columns={"work_id": "pub_id"})
+    a = authorships.merge(pubs[["pub_id", "work_id"]], on="pub_id")
+    a = (a.drop(columns="pub_id").rename(columns={"work_id": "pub_id"})
+         .sort_values("org_id", na_position="last", kind="stable").drop_duplicates(["pub_id", "researcher_id"]))
+    return works, a[authorships.columns]
 
 
 def build_panel(pubs: pd.DataFrame, authorships: pd.DataFrame, researchers: Iterable[str], *,
                 years: tuple[int, int] = (2016, 2025), max_team: int = 50, persist_min: int = 3,
                 persist_window: int = 5) -> pd.DataFrame:
-    """Balanced researcher x year panel for ``researchers``."""
+    """Balanced researcher x year panel for ``researchers``. Versions of
+    the same work (see ``assign_versions``) count once, in the year the
+    work first appeared; ``n_records`` keeps the raw record count."""
     study = set(researchers)
     y0, y1 = years
+    raw = authorships[authorships.researcher_id.isin(study)].merge(pubs[["pub_id", "year"]], on="pub_id")
+    n_records = raw[(raw.year >= y0) & (raw.year <= y1)].groupby(["researcher_id", "year"]).size()
+    pubs, authorships = collapse_versions(pubs, authorships)
     a = authorships[authorships.researcher_id.isin(study)].merge(pubs, on="pub_id")
     a = a[(a.year >= y0) & (a.year <= y1)]
     g = a.groupby(["researcher_id", "year"])
     agg = pd.DataFrame({
         "n_pubs": g.size(),
+        "n_records": n_records,
         "n_preprints": g.is_preprint.sum(),
         "n_ai": g.is_ai.sum(), "n_ai_for": g.is_ai_for.sum(), "n_ai_title": g.is_ai_title.sum(),
         "n_with_for": g.has_for.sum(),
@@ -269,6 +337,7 @@ def build_fields(pubs: pd.DataFrame, authorships: pd.DataFrame, researchers: Ite
     a paper with k divisions counts 1/k to each, so rows sum to papers
     with codes)."""
     study = set(researchers)
+    pubs, authorships = collapse_versions(pubs, authorships)
     p = pubs.loc[pubs.has_for, ["pub_id", "year", "for_divisions"]].copy()
     p["division"] = p.for_divisions.str.split("; ")
     p["w"] = 1 / p.division.str.len()

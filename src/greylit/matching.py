@@ -151,3 +151,66 @@ def balance(matched: pd.DataFrame, covariates: list[str], *, weight: str = "cem_
         rows.append({"covariate": "__L1__", "kind": "l1", "before": l1(ones, t, ~t),
                      "after": l1(w, mt, mc) if mt.any() and mc.any() else np.nan})
     return pd.DataFrame(rows)
+
+
+_TRANSFORMS = {
+    "log": lambda x: np.log(pd.to_numeric(x, errors="coerce").clip(lower=1)),
+    "log1p": lambda x: np.log1p(pd.to_numeric(x, errors="coerce")),
+    "int_str": lambda x: pd.to_numeric(x, errors="coerce").map(lambda v: str(int(v)) if pd.notna(v) else None),
+}
+
+
+def _spec_from_yaml(spec: Mapping[str, object]) -> dict:
+    """YAML coarsening specs: ``inf`` / ``-inf`` strings become floats."""
+    out = {}
+    for col, how in spec.items():
+        if isinstance(how, list):
+            out[col] = [float(v) if isinstance(v, str) else v for v in how]
+        else:
+            out[col] = how
+    return out
+
+
+def run_design(researchers: pd.DataFrame, design: Mapping[str, object], *, id_col: str = "researcher_id"
+               ) -> dict[str, dict]:
+    """Run every matching group in ``design`` (see
+    ``docs/examples/matching.aixbio.yaml``) over a researchers table.
+
+    ``design`` has ``controls`` (a pandas query selecting the control
+    pool), optional ``derive`` ({new column: {transform: source column}},
+    transforms ``log`` (of values clipped at 1), ``log1p`` and ``int_str``
+    (floats like 31.0 as the category "31")), optional
+    ``k`` and ``seed``, and ``groups``: {name: {treated: query, spec:
+    coarsening, k?}}. Returns {name: {"matched", "pairs", "balance",
+    "summary"}}."""
+    r = researchers.copy()
+    for col, how in (design.get("derive") or {}).items():
+        (fn, src), = dict(how).items()
+        if fn not in _TRANSFORMS:
+            raise ValueError(f"derive {col!r}: unknown transform {fn!r}; choose from {sorted(_TRANSFORMS)}")
+        r[col] = _TRANSFORMS[fn](r[src])
+    r = r.set_index(id_col)
+    controls = r.query(design["controls"], engine="python")
+    out = {}
+    for name, g in design["groups"].items():
+        treated = r.query(g["treated"], engine="python")
+        overlap = treated.index.intersection(controls.index)
+        if len(overlap):
+            raise ValueError(f"group {name!r}: {len(overlap)} units are both treated and control")
+        spec = _spec_from_yaml(g["spec"])
+        d = pd.concat([treated, controls])
+        m = cem(d, pd.Series(d.index.isin(treated.index), index=d.index), spec)
+        bal_cols = list(g.get("balance") or design.get("balance") or spec)
+        b = balance(m, bal_cols, spec=spec)
+        k = int(g.get("k", design.get("k", 5)))
+        pairs = k_pairs(m, k=k, seed=int(design.get("seed", 2021)))
+        n_ctrl = pairs.groupby("match_group").role.apply(lambda s: int((s == "control").sum()))
+        summary = {"treated": len(treated), "matched_treated": int((m.matched & m.treated).sum()),
+                   "matched_controls": int((m.matched & ~m.treated).sum()),
+                   "strata": int(m.loc[m.matched, "stratum"].nunique()), "k": k,
+                   "k_distinct_controls": int(pairs.loc[pairs.role == "control", "id"].nunique()),
+                   "k_groups_short": int((n_ctrl < k).sum()),
+                   "max_abs_balance_after": float(b.loc[b.covariate != "__L1__", "after"].abs().max())}
+        out[name] = {"matched": m.reset_index().rename(columns={"index": id_col}), "pairs": pairs,
+                     "balance": b, "summary": summary}
+    return out

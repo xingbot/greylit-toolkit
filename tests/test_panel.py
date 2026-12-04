@@ -187,3 +187,22 @@ def test_affiliations_survive_overlap_with_slim_histories(tmp_path):
     assert r.exit_code == 0, r.output
     res = pd.read_csv(tmp_path / "out" / "researchers.csv")
     assert res.org_pre.tolist() == ["grid.7"]
+
+
+def test_versions_collapse_once_in_first_year():
+    from greylit.panel import assign_versions
+    t = "Strengthening nucleic acid biosecurity screening against generative protein design tools"
+    recs = [_rec("pre", 2023, ["a", "b"], title=t, typ="preprint"),
+            _rec("pub", 2024, ["a", "b"], title=t + ".", category_for=[{"name": "3101 Biochemistry"}]),
+            _rec("cor", 2025, ["a"], title="Author Correction: " + t),
+            _rec("old", 2016, ["a"], title=t),                      # same title 7 years earlier: separate work
+            _rec("i1", 2024, ["a"], title="Introduction"), _rec("i2", 2024, ["a"], title="Introduction")]
+    pubs, auth = build_pubs(recs)
+    w = pubs.set_index("pub_id").work_id
+    assert w["pub"] == w["cor"] == "pre" and w["old"] == "old" and w["i1"] != w["i2"]
+    panel = build_panel(pubs, auth, ["a"], years=(2016, 2025)).set_index("year")
+    assert panel.loc[2023, "n_pubs"] == 1 and panel.loc[2024, "n_pubs"] == 2   # two "Introduction"s only
+    assert panel.loc[2024, "n_records"] == 3 and panel.loc[2023, "n_preprints"] == 0  # published later
+    assert assign_versions(pubs.drop(columns="title")).work_id.equals(pubs.pub_id)
+    f = build_fields(pubs, auth, ["a"])
+    assert f[f.year == 2023].division.tolist() == ["31"]                     # FoR from the published version
