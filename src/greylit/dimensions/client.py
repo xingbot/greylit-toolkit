@@ -48,6 +48,8 @@ Transport = Callable[[str, str, dict, object], tuple[int, dict | None]]
 
 
 MIN_PAGE = 50
+NETWORK_ERROR = 599  # pseudo-status for transport failures (no HTTP response)
+NETWORK_RETRIES = 12  # with backoff capped at 60 s: rides out ~10 minutes offline
 
 
 class DimensionsError(RuntimeError):
@@ -80,10 +82,13 @@ def _http_transport(timeout: float = 120.0) -> Transport:
     client = httpx.Client(timeout=timeout, headers={"User-Agent": "greylit-toolkit"})
 
     def send(method, url, headers, body):
-        if isinstance(body, dict):
-            r = client.request(method, url, headers=headers, json=body)
-        else:
-            r = client.request(method, url, headers=headers, content=str(body).encode("utf-8"))
+        try:
+            if isinstance(body, dict):
+                r = client.request(method, url, headers=headers, json=body)
+            else:
+                r = client.request(method, url, headers=headers, content=str(body).encode("utf-8"))
+        except httpx.TransportError as exc:  # dropped connection, DNS failure, read timeout
+            return NETWORK_ERROR, {"network_error": f"{type(exc).__name__}: {exc}"}
         try:
             data = r.json()
         except ValueError:
@@ -125,11 +130,16 @@ class DimensionsClient:
         self.n_requests += 1
 
     def _login(self) -> None:
-        self._pace()
-        status, data = self.transport("POST", f"{self.base}/api/auth", {"Content-Type": "application/json"},
-                                      {"key": self._key})
+        for failures in range(NETWORK_RETRIES + 1):
+            self._pace()
+            status, data = self.transport("POST", f"{self.base}/api/auth", {"Content-Type": "application/json"},
+                                          {"key": self._key})
+            if status != NETWORK_ERROR:
+                break
+            if failures < NETWORK_RETRIES:
+                self._sleep(min(2.0 * 2 ** failures, 60))
         if status != 200 or not data or "token" not in data:
-            raise DimensionsError(f"Dimensions authentication failed (HTTP {status}).")
+            raise DimensionsError(f"Dimensions authentication failed (HTTP {status}).", status=status)
         self._token, self._token_at = data["token"], self._clock()
 
     def query(self, dsl: str, *, timeout_retries: int | None = None) -> dict:
@@ -140,7 +150,10 @@ class DimensionsClient:
         if cp and cp.exists():
             return json.loads(cp.read_text(encoding="utf-8"))
         delay = 2.0
-        for attempt in range(self.max_retries + 1):
+        network_failures = 0
+        attempt = -1
+        while attempt < self.max_retries:
+            attempt += 1
             if self._token is None or self._clock() - self._token_at > TOKEN_TTL:
                 self._login()
             self._pace()
@@ -155,6 +168,15 @@ class DimensionsClient:
             if status == 401:
                 self._token = None  # expired early: log in again
                 continue
+            if status == NETWORK_ERROR:
+                network_failures += 1
+                if network_failures <= NETWORK_RETRIES:
+                    self._sleep(min(2.0 * 2 ** (network_failures - 1), 60))
+                    attempt -= 1  # network outages have their own budget
+                    continue
+                raise DimensionsError(f"Network unavailable after {NETWORK_RETRIES} retries "
+                                      f"({data.get('network_error')}). Re-run to resume from the cache.\n"
+                                      f"Query: {dsl}", status=status)
             if status == 408 and timeout_retries is not None and attempt >= timeout_retries:
                 pass
             elif status in (408, 429, 500, 502, 503, 504) and attempt < self.max_retries:

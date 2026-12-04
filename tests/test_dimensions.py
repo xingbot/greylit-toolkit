@@ -468,3 +468,34 @@ def test_profile_screen_then_filtered_histories(tmp_path):
     assert set(scr.columns) == {"id", "first_publication_year", "total_publications"}  # list fields dropped
     assert c.searches[1] == ("publications", 'where researchers.id in ["ur.1.1", "ur.3.3"] and year in [2016:2025]')
     assert meta["screen"]["records"] == 3 and any("[hist] done" in m for m in msgs)
+
+
+def test_client_rides_out_network_outage():
+    from greylit.dimensions import DimensionsClient
+    state = {"down": 7, "calls": 0}
+
+    def transport(method, url, headers, body):
+        state["calls"] += 1
+        if state["down"] > 0:          # router reset: 7 failed connections, incl. the login
+            state["down"] -= 1
+            return 599, {"network_error": "ReadTimeout"}
+        if url.endswith("/api/auth"):
+            return 200, {"token": "t"}
+        return 200, {"publications": [], "_stats": {"total_count": 0}}
+
+    slept = []
+    c = DimensionsClient(key="k", base_url="https://x", transport=transport, sleep=slept.append)
+    assert c.query("search publications return publications") == {"publications": [], "_stats": {"total_count": 0}}
+    assert len(slept) >= 7 and max(slept) <= 60
+
+
+def test_http_transport_maps_transport_errors(monkeypatch):
+    import httpx
+
+    from greylit.dimensions import client as mod
+
+    def boom(self, *a, **k):
+        raise httpx.ReadTimeout("The read operation timed out")
+    monkeypatch.setattr(httpx.Client, "request", boom)
+    status, data = mod._http_transport()("POST", "https://x/api/dsl/v2", {}, "q")
+    assert status == mod.NETWORK_ERROR and "ReadTimeout" in data["network_error"]
