@@ -9,12 +9,22 @@ controls: "arm == 'control' and career_status == 'incumbent'"
 derive:                    # named transforms only (log, log1p, int_str)
   log_pubs_pre: {log: n_pubs_pre}
   top_division: {int_str: top_division_pre}   # FoR division "31", not 31.0
-balance: [log_pubs_pre, cites_per_paper_pre, top_division, career_age, org_pre_type, ai_share_pre]
+# Balance is also reported on variables not matched on (raw citations,
+# exact FoR division, RCR coverage) as diagnostics.
+balance: [log_pubs_pre, rcr_mean_pre, rcr_coverage_pre, cites_per_paper_pre, field_group_pre, top_division,
+          career_age, org_pre_type, ai_share_pre]
 
+# Impact is the mean Relative Citation Ratio of pre-period works (1.0 = field
+# average; field defined by co-citation, not by FoR codes). RCR exists only
+# for PubMed-indexed papers: researchers with none fall in a "missing" bin
+# and match each other. Field is the broad group (greylit.panel.FIELD_GROUPS)
+# holding most of the researcher's pre-period works: Dimensions assigns FoR
+# codes per paper with a classifier, so exact divisions are noisy at their
+# boundaries.
 _main_spec: &main
   n_pubs_pre: [2.5, 5, 10, 20, 35, 50, 80, 120, 200, inf]
-  cites_per_paper_pre: [-0.001, 5, 15, 40, inf]
-  top_division: category
+  rcr_mean_pre: [-0.001, 0.5, 1, 2, inf]
+  field_group_pre: category
   career_age: [-inf, 5, 10, 20, inf]
   org_pre_type: {map: {Education: Academic, Healthcare: Healthcare, Government: Government}, default: Other}
   ai_share_pre: [-0.001, 0, 0.05, 0.1, 0.2, 1.0]
@@ -23,9 +33,9 @@ _main_spec: &main
 # rare); AI share is binned finely so it stays balanced.
 _ai_spec: &ai
   n_pubs_pre: [2.5, 10, inf]
-  cites_per_paper_pre: [-0.001, 15, inf]
+  rcr_mean_pre: [-0.001, 1, inf]
   career_age: [-inf, 10, inf]
-  top_division: {map: {"46": CS}, default: nonCS}
+  field_group_pre: {map: {computing: CS}, default: nonCS}
   ai_share_pre: [-0.001, 0.1, 0.2, 0.3, 0.5, 0.7, 0.9, 1.0]
 
 groups:
@@ -41,12 +51,11 @@ groups:
   coauthor:            # spillover arm: pre-2022 coauthors of treated researchers
     treated: "arm == 'coauthor' and career_status == 'incumbent'"
     spec: *main
-  bio_origin_broadfield:   # robustness: broad field groups instead of exact FoR division (matches more prolific biologists)
+  bio_origin_division:  # robustness: the earlier spec (exact FoR division, raw citations per paper)
     treated: "arm == 'treated' and career_status == 'incumbent' and ai_share_pre < 0.2"
     spec:
       <<: *main
-      top_division:
-        map: {"30": life, "31": life, "32": life, "34": life, "41": life, "33": health, "42": health,
-              "35": social, "44": social, "48": social, "36": humanities, "43": humanities, "47": humanities,
-              "50": humanities, "40": computing, "46": computing, "49": computing, "51": computing}
-        default: other
+      rcr_mean_pre: null
+      field_group_pre: null
+      cites_per_paper_pre: [-0.001, 5, 15, 40, inf]
+      top_division: category

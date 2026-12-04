@@ -38,6 +38,7 @@ condition on it.
 from __future__ import annotations
 
 import json
+import math
 import re
 from collections import defaultdict
 from collections.abc import Iterable
@@ -82,6 +83,21 @@ _FLU = re.compile(r"influenza|avian|\bH\d{1,2}N\d{1,2}\b|\bH[579]\b|poultry|\bbi
                   r"chicken|duck|waterfowl|veterinar", re.IGNORECASE)
 
 
+# Broad field groups over ANZSRC 2020 FoR divisions. Dimensions assigns FoR
+# codes to each publication with a classifier (from title and abstract),
+# so neighbouring divisions (31 biological vs 32 biomedical; 32 vs 42
+# health) are noisy at the boundary; matching uses these groups instead.
+FIELD_GROUPS = {
+    "30": "life_biomed", "31": "life_biomed", "32": "life_biomed",
+    "42": "health", "52": "health",
+    "33": "phys_eng", "34": "phys_eng", "37": "phys_eng", "40": "phys_eng", "41": "phys_eng",
+    "49": "phys_eng", "51": "phys_eng",
+    "46": "computing",
+    "35": "social_hum", "36": "social_hum", "38": "social_hum", "39": "social_hum", "43": "social_hum",
+    "44": "social_hum", "45": "social_hum", "47": "social_hum", "48": "social_hum", "50": "social_hum",
+}
+
+
 def is_ai_title(title: str | None) -> bool:
     """An AI phrase in the title, or an upper-case "AI" in a title with no
     avian-influenza cues (where "AI" usually means avian influenza)."""
@@ -108,6 +124,14 @@ def _int(v) -> int | None:
         return int(v)
     except (TypeError, ValueError):
         return None
+
+
+def _float(v) -> float | None:
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) else None
 
 
 def _author_orgs(record: dict) -> dict[str, str]:
@@ -192,6 +216,7 @@ def build_pubs(records: Iterable[dict]) -> tuple[pd.DataFrame, pd.DataFrame]:
             "journal_id": journal.get("id") if isinstance(journal, dict) else None,
             "journal_title": journal.get("title") if isinstance(journal, dict) else None,
             "times_cited": _int(r.get("times_cited")) or 0,
+            "rcr": _float(r.get("relative_citation_ratio")),
             "n_authors": n_authors, "n_refs": len(r.get("reference_ids") or []),
             "has_for": bool(codes), "for_codes": "; ".join(codes),
             "for_divisions": "; ".join(sorted({c[:2] for c in codes})),
@@ -202,7 +227,10 @@ def build_pubs(records: Iterable[dict]) -> tuple[pd.DataFrame, pd.DataFrame]:
         orgs = _author_orgs(r)
         for pos, rid in enumerate(rids):
             auth.append({"pub_id": pid, "researcher_id": rid, "position": pos, "org_id": orgs.get(rid)})
-    pubs_df = assign_versions(pd.DataFrame(pubs))
+    pubs_df = pd.DataFrame(pubs)
+    if "rcr" in pubs_df:
+        pubs_df["rcr"] = pd.to_numeric(pubs_df.rcr, errors="coerce").astype(float)
+    pubs_df = assign_versions(pubs_df)
     return pubs_df, pd.DataFrame(auth, columns=["pub_id", "researcher_id", "position", "org_id"])
 
 
@@ -248,6 +276,8 @@ def collapse_versions(pubs: pd.DataFrame, authorships: pd.DataFrame) -> tuple[pd
     flags = [c for c in ("is_ai", "is_ai_for", "is_ai_title", "has_for", "cg_funded", "network_funded")
              if c in pubs]
     keep = ["year", "times_cited", "n_authors", "is_preprint", *flags]
+    if "rcr" in pubs:
+        keep.append("rcr")
     if "for_divisions" in pubs:
         keep.append("for_divisions")
     size = pubs.groupby("work_id").pub_id.transform("size")
@@ -257,6 +287,8 @@ def collapse_versions(pubs: pd.DataFrame, authorships: pd.DataFrame) -> tuple[pd
     agg = g.agg(year=("year", "min"), times_cited=("times_cited", "max"), n_authors=("n_authors", "max"),
                 n_versions=("pub_id", "size"), **{f: (f, "any") for f in flags})
     agg["is_preprint"] = g.is_preprint.all()          # preprint only, never published
+    if "rcr" in pubs:
+        agg["rcr"] = g.rcr.max()                      # the published version carries it, if any
     if "for_divisions" in pubs:
         agg["for_divisions"] = g.for_divisions.agg(
             lambda s: "; ".join(sorted({d for v in s.dropna() for d in str(v).split("; ") if d})))
@@ -293,7 +325,12 @@ def build_panel(pubs: pd.DataFrame, authorships: pd.DataFrame, researchers: Iter
     fresh = _freshness(authorships, pubs, study, max_team, persist_min, persist_window)
     idx = pd.MultiIndex.from_product([sorted(study), range(y0, y1 + 1)], names=["researcher_id", "year"])
     panel = agg.reindex(idx).join(fresh.reindex(idx)).fillna(0)
-    panel = panel.astype(int).reset_index()
+    panel = panel.astype(int)
+    if "rcr" in a:
+        has = a[a.rcr.notna()].groupby(["researcher_id", "year"])
+        panel["n_with_rcr"] = has.size().reindex(idx).fillna(0).astype(int)
+        panel["rcr_sum"] = has.rcr.sum().reindex(idx).fillna(0.0)
+    panel = panel.reset_index()
     panel.insert(panel.columns.get_loc("n_preprints"), "n_pubs_nopreprint", panel.n_pubs - panel.n_preprints)
     panel["ai_share"] = (panel.n_ai / panel.n_pubs).where(panel.n_pubs > 0)
     return panel
@@ -371,9 +408,18 @@ def researcher_covariates(panel: pd.DataFrame, fields: pd.DataFrame, *, pre: tup
         "n_network_funded_pre": g.n_network_funded.sum(),
         "n_cg_funded_pre": g.n_cg_funded.sum(),
     })
+    if "rcr_sum" in pp:
+        # field-normalised impact: mean Relative Citation Ratio (NIH iCite;
+        # 1.0 = field average, field from the co-citation network, not FoR)
+        # over pre-period works that have one (PubMed-indexed only)
+        out["n_with_rcr_pre"] = g.n_with_rcr.sum()
+        n_rcr = out.n_with_rcr_pre.where(out.n_with_rcr_pre > 0).astype(float)
+        out["rcr_mean_pre"] = g.rcr_sum.sum().astype(float) / n_rcr
     out["ai_share_pre"] = (out.n_ai_pre / out.n_pubs_pre).where(out.n_pubs_pre > 0)
     out["preprint_share_pre"] = (out.n_preprints_pre / out.n_pubs_pre).where(out.n_pubs_pre > 0)
     out["cites_per_paper_pre"] = (out.citations_pre / out.n_pubs_pre).where(out.n_pubs_pre > 0)
+    if "n_with_rcr_pre" in out:
+        out["rcr_coverage_pre"] = (out.n_with_rcr_pre / out.n_pubs_pre).where(out.n_pubs_pre > 0)
     active = panel[panel.n_pubs > 0].groupby("researcher_id").year
     out["first_year_in_data"] = active.min()
     out["last_year_in_data"] = active.max()
@@ -383,9 +429,13 @@ def researcher_covariates(panel: pd.DataFrame, fields: pd.DataFrame, *, pre: tup
         top = f.sort_values(ascending=False).groupby(level=0).head(1).reset_index(level=1)
         out["top_division_pre"] = top.division
         out["top_division_share_pre"] = top.n / tot
+        fg = f.rename(index=lambda d: FIELD_GROUPS.get(str(d), "other"), level=1).groupby(level=[0, 1]).sum()
+        topg = fg.sort_values(ascending=False).groupby(level=0).head(1).reset_index(level=1)
+        out["field_group_pre"] = topg.division
+        out["field_group_share_pre"] = topg.n / tot
     else:
-        out["top_division_pre"] = None
-        out["top_division_share_pre"] = None
+        for c in ("top_division_pre", "top_division_share_pre", "field_group_pre", "field_group_share_pre"):
+            out[c] = None
     if pubs is not None and authorships is not None and "org_id" in authorships:
         x = authorships[authorships.researcher_id.isin(out.index) & authorships.org_id.notna()]
         x = x.merge(pubs.loc[(pubs.year >= a) & (pubs.year <= b), ["pub_id"]], on="pub_id")

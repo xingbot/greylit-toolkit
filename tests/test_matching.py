@@ -116,5 +116,15 @@ def test_example_design_parses():
 
     import yaml
     d = yaml.safe_load(Path("docs/examples/matching.aixbio.yaml").read_text())
-    assert set(d["groups"]) == {"bio_origin", "ai_origin", "ai_origin_loose", "coauthor", "bio_origin_broadfield"}
+    assert set(d["groups"]) == {"bio_origin", "ai_origin", "ai_origin_loose", "coauthor", "bio_origin_division"}
+    assert "field_group_pre" in d["groups"]["bio_origin"]["spec"]
     assert d["groups"]["ai_origin_loose"]["spec"]["n_pubs_pre"] == [2.5, 10, "inf"]
+
+
+def test_null_drops_inherited_variable_and_all_missing_balance():
+    from greylit.matching import _spec_from_yaml, balance, cem
+    assert _spec_from_yaml({"a": [0, 1, "inf"], "b": None}) == {"a": [0, 1, float("inf")]}
+    df = pd.DataFrame({"g": ["x", "x", "y", "y"], "v": [float("nan")] * 4})
+    m = cem(df, pd.Series([True, False, True, False]), {"g": "category"})
+    b = balance(m, ["v"]).set_index("covariate")
+    assert pd.isna(b.loc["v", "after"])

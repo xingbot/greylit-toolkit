@@ -126,9 +126,9 @@ def balance(matched: pd.DataFrame, covariates: list[str], *, weight: str = "cem_
         if num:
             sd = np.sqrt((x[t].var() + x[~t].var()) / 2) or np.nan
             before = (x[t].mean() - x[~t].mean()) / sd
-            mt, mc = (t & (w > 0)), (~t & (w > 0))
-            after = (np.average(x[mt].dropna(), weights=w[mt][x[mt].notna()]) -
-                     np.average(x[mc].dropna(), weights=w[mc][x[mc].notna()])) / sd if mt.any() and mc.any() else np.nan
+            mt, mc = (t & (w > 0) & x.notna()), (~t & (w > 0) & x.notna())
+            after = (np.average(x[mt], weights=w[mt]) - np.average(x[mc], weights=w[mc])) / sd \
+                if mt.any() and mc.any() else np.nan
             rows.append({"covariate": c, "kind": "smd", "before": before, "after": after})
         else:
             s = x.astype("string").fillna(MISSING)
@@ -161,9 +161,12 @@ _TRANSFORMS = {
 
 
 def _spec_from_yaml(spec: Mapping[str, object]) -> dict:
-    """YAML coarsening specs: ``inf`` / ``-inf`` strings become floats."""
+    """YAML coarsening specs: ``inf`` / ``-inf`` strings become floats; a
+    ``null`` entry drops a variable inherited from a merged base spec."""
     out = {}
     for col, how in spec.items():
+        if how is None:
+            continue
         if isinstance(how, list):
             out[col] = [float(v) if isinstance(v, str) else v for v in how]
         else:

@@ -206,3 +206,33 @@ def test_versions_collapse_once_in_first_year():
     assert assign_versions(pubs.drop(columns="title")).work_id.equals(pubs.pub_id)
     f = build_fields(pubs, auth, ["a"])
     assert f[f.year == 2023].division.tolist() == ["31"]                     # FoR from the published version
+
+
+def test_rcr_and_field_groups():
+    from greylit.panel import researcher_covariates
+    t = "A long enough title about pathogen surveillance methods"
+    recs = [
+        _rec("p1", 2018, ["a"], relative_citation_ratio=2.0, category_for=[{"name": "3107 Microbiology"}]),
+        _rec("p2", 2019, ["a"], relative_citation_ratio=1.0, category_for=[{"name": "3207 Medical Microbiology"}]),
+        _rec("p3", 2019, ["a"], category_for=[{"name": "4206 Public Health"}]),          # no RCR
+        _rec("pre", 2020, ["a"], title=t, typ="preprint", category_for=[{"name": "4206 Public Health"}]),
+        _rec("pub", 2021, ["a"], title=t, relative_citation_ratio=4.0,
+             category_for=[{"name": "4206 Public Health"}]),                             # same work
+        _rec("p4", 2017, ["a"], category_for=[{"name": "3107 Microbiology"}]),
+        _rec("p5", 2017, ["a"], category_for=[{"name": "3207 Medical Microbiology"}]),
+        _rec("p6", 2017, ["a"], category_for=[{"name": "4206 Public Health"}]),
+        _rec("q1", 2019, ["b"], category_for=[{"name": "4611 Machine Learning"}]),
+    ]
+    pubs, auth = build_pubs(recs)
+    assert pubs.rcr.dtype == float and pubs.rcr.isna().sum() == 6
+    panel = build_panel(pubs, auth, ["a", "b"], years=(2016, 2021))
+    assert panel.loc[panel.researcher_id == "a", "n_with_rcr"].sum() == 3   # the work's RCR counted once
+    fields = build_fields(pubs, auth, ["a", "b"])
+    cov = researcher_covariates(panel, fields).set_index("researcher_id")
+    assert cov.loc["a", "rcr_mean_pre"] == (2.0 + 1.0 + 4.0) / 3
+    assert cov.loc["a", "rcr_coverage_pre"] == 3 / 7
+    assert pd.isna(cov.loc["b", "rcr_mean_pre"])
+    # top division is 42 (3 works) but 31 + 32 (2 + 2) together make life_biomed the group
+    assert cov.loc["a", "top_division_pre"] == "42"
+    assert cov.loc["a", "field_group_pre"] == "life_biomed"
+    assert cov.loc["b", "field_group_pre"] == "computing"
