@@ -72,3 +72,13 @@ groups:
   ai_origin_any:
     treated: "arm == 'treated' and career_status == 'incumbent' and ai_any_share_pre >= 0.2"
     spec: {<<: *ai, ai_share_pre: null, ai_any_share_pre: [-0.001, 0.1, 0.2, 0.3, 0.5, 0.7, 0.9, 1.0]}
+  # Robustness: also match on AI share in 2020-21, so controls share the
+  # treated researchers' late pre-period trajectory, not only their 2016-21
+  # average (bio-origin treated diverge from 2019). "missing" = no works in
+  # 2020-21, its own bin.
+  bio_origin_trend:
+    treated: "arm == 'treated' and career_status == 'incumbent' and ai_share_pre < 0.2"
+    spec: {<<: *main, ai_share_late_pre: [-0.001, 0, 0.05, 0.15, 1.0]}
+  coauthor_trend:
+    treated: "arm == 'coauthor' and career_status == 'incumbent'"
+    spec: {<<: *main, ai_share_late_pre: [-0.001, 0, 0.05, 0.15, 1.0]}

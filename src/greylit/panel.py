@@ -454,6 +454,11 @@ def researcher_covariates(panel: pd.DataFrame, fields: pd.DataFrame, *, pre: tup
         n_rcr = out.n_with_rcr_pre.where(out.n_with_rcr_pre > 0).astype(float)
         out["rcr_mean_pre"] = g.rcr_sum.sum().astype(float) / n_rcr
     out["ai_share_pre"] = (out.n_ai_pre / out.n_pubs_pre).where(out.n_pubs_pre > 0)
+    # AI share in the last two pre-period years: a trajectory, not just a
+    # level, for matching robustness (missing when no works in those years)
+    late = pp[pp.year >= b - 1].groupby("researcher_id")[["n_ai", "n_pubs"]].sum()
+    out["n_pubs_late_pre"] = late.n_pubs.reindex(out.index).fillna(0).astype(int)
+    out["ai_share_late_pre"] = (late.n_ai / late.n_pubs).where(late.n_pubs > 0).reindex(out.index)
     # robustness measures: field-code flag alone, either flag, applied ML methods
     for col, name in (("n_ai_for", "ai_for_share_pre"), ("n_ai_any", "ai_any_share_pre"),
                       ("n_ml_method", "ml_method_share_pre")):

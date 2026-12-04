@@ -261,3 +261,16 @@ def test_main_ai_measure_is_title_flag():
     pubs, auth = build_pubs(recs)
     row = build_panel(pubs, auth, ["a"], years=(2019, 2019)).iloc[0]
     assert (row.n_ai, row.n_ai_for, row.n_ai_any, row.n_ml_method) == (1, 1, 2, 1)
+
+
+def test_late_pre_ai_share():
+    from greylit.panel import researcher_covariates
+    recs = [_rec("p1", 2017, ["a"], title="Gain-of-function policy review"),
+            _rec("p2", 2020, ["a"], title="Large language models and biosecurity"),
+            _rec("p3", 2021, ["a"], title="Pathogen surveillance in practice"),
+            _rec("q1", 2017, ["b"], title="Vaccine trial governance")]
+    pubs, auth = build_pubs(recs)
+    panel = build_panel(pubs, auth, ["a", "b"], years=(2016, 2021))
+    cov = researcher_covariates(panel, build_fields(pubs, auth, ["a", "b"])).set_index("researcher_id")
+    assert cov.loc["a", "ai_share_late_pre"] == 0.5 and cov.loc["a", "n_pubs_late_pre"] == 2
+    assert pd.isna(cov.loc["b", "ai_share_late_pre"])
