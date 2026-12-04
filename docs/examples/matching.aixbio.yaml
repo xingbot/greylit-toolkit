@@ -1,8 +1,11 @@
 # Matching design for the AIxBio treated-vs-control comparison
 # (`greylit match cem panel/researchers.csv --design matching.aixbio.yaml --out match/`).
-# AI share (ai_share_pre) uses the main AI measure, the title flag (see
-# greylit.panel); ai_any_share_pre and ai_for_share_pre are robustness
-# measures, and ml_method_share_pre (applied ML methods) is reported only.
+# Origin split (bio- vs AI-origin) uses EITHER AI flag (title or field
+# codes, ai_any_share_pre >= 0.2), so computing researchers whose titles
+# don't name AI still count as AI-origin; the title-only split is a
+# robustness check (*_title). Matching on AI share uses the main AI measure,
+# the title flag (ai_share_pre); *_any_match groups match on the either-flag
+# share instead. ml_method_share_pre (applied ML methods) is reported only.
 # Coarsened exact matching on pre-period (2016-2021) characteristics;
 # incumbents only (>= 3 pre-period publications, the same rule for every
 # arm). Bins are right-closed; "inf" is infinity.
@@ -48,33 +51,39 @@ _ai_spec: &ai
   ai_share_pre: [-0.001, 0.1, 0.2, 0.3, 0.5, 0.7, 0.9, 1.0]
 
 groups:
-  bio_origin:          # treated incumbents with < 20% AI papers pre-2022
-    treated: "arm == 'treated' and career_status == 'incumbent' and ai_share_pre < 0.2 and trigger_author == False"
+  bio_origin:          # treated incumbents with < 20% AI papers pre-2022 (either flag)
+    treated: "arm == 'treated' and career_status == 'incumbent' and ai_any_share_pre < 0.2 and trigger_author == False"
     spec: *main
-  ai_origin:           # treated incumbents with >= 20% AI papers pre-2022
-    treated: "arm == 'treated' and career_status == 'incumbent' and ai_share_pre >= 0.2 and trigger_author == False"
+  ai_origin:           # treated incumbents with >= 20% AI papers pre-2022 (either flag)
+    treated: "arm == 'treated' and career_status == 'incumbent' and ai_any_share_pre >= 0.2 and trigger_author == False"
     spec: *ai
   ai_origin_loose:     # robustness: matches every AI-origin researcher, looser AI-share balance
-    treated: "arm == 'treated' and career_status == 'incumbent' and ai_share_pre >= 0.2 and trigger_author == False"
+    treated: "arm == 'treated' and career_status == 'incumbent' and ai_any_share_pre >= 0.2 and trigger_author == False"
     spec: {<<: *ai, ai_share_pre: [-0.001, 0.2, 0.5, 1.0]}
   coauthor:            # spillover arm: pre-2022 coauthors of treated researchers
     treated: "arm == 'coauthor' and career_status == 'incumbent'"
     spec: *main
   bio_origin_division:  # robustness: the earlier spec (exact FoR division, raw citations per paper)
-    treated: "arm == 'treated' and career_status == 'incumbent' and ai_share_pre < 0.2 and trigger_author == False"
+    treated: "arm == 'treated' and career_status == 'incumbent' and ai_any_share_pre < 0.2 and trigger_author == False"
     spec:
       <<: *main
       rcr_mean_pre: null
       field_group_pre: null
       cites_per_paper_pre: [-0.001, 5, 15, 40, inf]
       top_division: category
-  # Robustness for the "either flag" AI measure (title or field codes): the
-  # split and the AI-share matching both use ai_any_share_pre, so the
-  # robustness outcome is compared within a split defined the same way.
-  bio_origin_any:
+  # Robustness: the earlier split on the title flag alone.
+  bio_origin_title:
+    treated: "arm == 'treated' and career_status == 'incumbent' and ai_share_pre < 0.2 and trigger_author == False"
+    spec: *main
+  ai_origin_title:
+    treated: "arm == 'treated' and career_status == 'incumbent' and ai_share_pre >= 0.2 and trigger_author == False"
+    spec: *ai
+  # Robustness: match on the either-flag AI share too, so split and
+  # matching use the same measure.
+  bio_origin_any_match:
     treated: "arm == 'treated' and career_status == 'incumbent' and ai_any_share_pre < 0.2 and trigger_author == False"
     spec: {<<: *main, ai_share_pre: null, ai_any_share_pre: [-0.001, 0, 0.05, 0.1, 0.2, 1.0]}
-  ai_origin_any:
+  ai_origin_any_match:
     treated: "arm == 'treated' and career_status == 'incumbent' and ai_any_share_pre >= 0.2 and trigger_author == False"
     spec: {<<: *ai, ai_share_pre: null, ai_any_share_pre: [-0.001, 0.1, 0.2, 0.3, 0.5, 0.7, 0.9, 1.0]}
   # Robustness: also match on AI share in 2020-21, so controls share the
@@ -82,15 +91,15 @@ groups:
   # average (bio-origin treated diverge from 2019). "missing" = no works in
   # 2020-21, its own bin.
   bio_origin_trend:
-    treated: "arm == 'treated' and career_status == 'incumbent' and ai_share_pre < 0.2 and trigger_author == False"
+    treated: "arm == 'treated' and career_status == 'incumbent' and ai_any_share_pre < 0.2 and trigger_author == False"
     spec: {<<: *main, ai_share_late_pre: [-0.001, 0, 0.05, 0.15, 1.0]}
   coauthor_trend:
     treated: "arm == 'coauthor' and career_status == 'incumbent'"
     spec: {<<: *main, ai_share_late_pre: [-0.001, 0, 0.05, 0.15, 1.0]}
   # Robustness: also leave out trigger authors' close pre-2023 collaborators.
   bio_origin_no_collab:
-    treated: "arm == 'treated' and career_status == 'incumbent' and ai_share_pre < 0.2 and trigger_author == False and trigger_collaborator == False"
+    treated: "arm == 'treated' and career_status == 'incumbent' and ai_any_share_pre < 0.2 and trigger_author == False and trigger_collaborator == False"
     spec: *main
   ai_origin_no_collab:
-    treated: "arm == 'treated' and career_status == 'incumbent' and ai_share_pre >= 0.2 and trigger_author == False and trigger_collaborator == False"
+    treated: "arm == 'treated' and career_status == 'incumbent' and ai_any_share_pre >= 0.2 and trigger_author == False and trigger_collaborator == False"
     spec: *ai

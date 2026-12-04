@@ -291,7 +291,7 @@ def test_identity_corrections(tmp_path):
                    "bad,exclude,,conflated profile\n"
                    "e,flag,trigger_author,trigger-event author\n")
     ident = read_identity(idf)
-    pubs, auth = build_pubs(recs)
+    _, auth = build_pubs(recs)
     arms = pd.DataFrame({"id": ["t1", "t1b", "bad", "e", "c"], "arm": ["treated"] * 4 + ["control"]})
     a2, ar2, flags = apply_identity(auth, arms, ident)
     assert set(ar2.id) == {"t1", "e", "c"} and flags == {"trigger_author": {"e"}}

@@ -1,0 +1,16 @@
+# Abstract pull for stance coding (run on the machine that holds the
+# Dimensions key). `stance_candidates.ids.txt` is written next to the
+# candidates CSV by `greylit stance candidates`; copy it here first.
+#
+#   greylit dimensions pull dimensions.stance_abstracts.yaml
+#
+# Output dimensions/stance_abstracts.jsonl goes to
+# `greylit stance code --abstracts` and `greylit stance review-sheet --abstracts`.
+
+output: dimensions/
+cache: dimensions/.cache
+
+pulls:
+  - name: stance_abstracts
+    ids_file: stance_candidates.ids.txt
+    fields: id+doi+title+abstract+year+type+journal

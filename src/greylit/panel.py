@@ -105,7 +105,7 @@ AI_TITLE_VERSION = 3
 _BIOSEC_TITLE = re.compile(
     r"\b(bio-?security|bio-?safety|bio-?risks?|biological risks?|biothreats?|biological threats?|"
     r"bio-?weapons?|biological weapons?|biological warfare|bio-?terror\w*|bio-?defen[cs]e|"
-    r"biological attacks?|catastrophic biolog\w*|global catastrophic|dual[- ]use|"
+    r"biological attacks?|catastrophic biolog\w*|dual[- ]use|"
     r"gain[- ]of[- ]function|potential pandemic pathogens?|pandemic pathogens?|pandemic risks?|"
     r"engineered (?:pandemics?|pathogens?)|(?:dna|nucleic acid|gene) synthesis screening|"
     r"synthesis screening|screening (?:of )?(?:synthetic )?(?:dna|nucleic acid)|"
@@ -346,7 +346,7 @@ def collapse_versions(pubs: pd.DataFrame, authorships: pd.DataFrame) -> tuple[pd
     if "work_id" not in pubs or (pubs.work_id == pubs.pub_id).all():
         return pubs, authorships
     flags = [c for c in ("is_ai", "is_ai_for", "is_ai_title", "is_ai_any", "is_ml_method", "is_biosec", "is_aixbio",
-                         "has_for",
+                         "is_aixbio_threat", "is_aixbio_defence", "has_for",
                          "cg_funded", "network_funded")
              if c in pubs]
     keep = ["year", "times_cited", "n_authors", "is_preprint", *flags]
@@ -395,6 +395,8 @@ def build_panel(pubs: pd.DataFrame, authorships: pd.DataFrame, researchers: Iter
         **({"n_ai_any": g.is_ai_any.sum()} if "is_ai_any" in a else {}),
         **({"n_ml_method": g.is_ml_method.sum()} if "is_ml_method" in a else {}),
         **({"n_biosec": g.is_biosec.sum(), "n_aixbio": g.is_aixbio.sum()} if "is_aixbio" in a else {}),
+        **({"n_aixbio_threat": g.is_aixbio_threat.sum(), "n_aixbio_defence": g.is_aixbio_defence.sum()}
+           if "is_aixbio_threat" in a else {}),
         "n_with_for": g.has_for.sum(),
         "citations": g.times_cited.sum(),
         "n_cg_funded": g.cg_funded.sum(), "n_network_funded": g.network_funded.sum(),
@@ -551,6 +553,17 @@ def add_profiles(researchers: pd.DataFrame, profiles: Iterable[dict] = (), orgs:
     if "org_pre" in out:
         out = out.merge(org, on="org_pre", how="left")
     return out
+
+
+def apply_stance(pubs: pd.DataFrame, codes: pd.DataFrame) -> pd.DataFrame:
+    """Add ``is_aixbio_threat`` / ``is_aixbio_defence`` from reviewed
+    stance codes (``greylit.stance``; ``pub_id, code``). ``both`` counts
+    in each. Records without a code are neither; a work counts if any of
+    its versions does."""
+    c = dict(zip(codes.pub_id.astype(str), codes.code.astype(str)))
+    code = pubs.pub_id.astype(str).map(c)
+    return pubs.assign(is_aixbio_threat=code.isin(["threat", "both"]),
+                       is_aixbio_defence=code.isin(["defence", "both"]))
 
 
 IDENTITY_ACTIONS = ("merge", "exclude", "flag")

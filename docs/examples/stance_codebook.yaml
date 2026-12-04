@@ -1,0 +1,55 @@
+# DRAFT stance codebook for `greylit stance code`. FOR THE TEAM TO EDIT.
+# The automated coder reads `question`, `categories`, `rules` and `examples`
+# verbatim; bump `version` whenever any of them changes (each coded row
+# records the version it was coded under). Categories must stay exactly
+# threat / defence / both / not_aixbio.
+#
+# Scope (team criterion): the study tracks the rise of AI-powered
+# biosecurity THREATS, not AI in biosecurity generally. Papers that use AI
+# to strengthen biosecurity, with no premise that AI itself creates or
+# raises biological risk, are coded `defence` and kept apart.
+
+version: draft-0.1
+
+question: >
+  You are coding academic papers for a study of how the idea that artificial
+  intelligence creates biological (biosecurity) risks emerged. For the paper
+  below, decide how it positions AI with respect to biosecurity.
+
+categories:
+  threat: >
+    The paper treats AI (including machine learning, large language models,
+    protein or biological design tools) as a source of biological risk: it
+    argues, tests, measures or warns that AI could enable, lower barriers to,
+    or increase the harm of biological weapons, misuse, or accidents. Includes
+    work on safeguards, evaluations, governance or screening whose premise is
+    that AI creates or raises that risk.
+  defence: >
+    The paper uses or proposes AI to strengthen biosecurity (e.g. detection,
+    attribution, surveillance, screening, forecasting) and does NOT premise
+    that AI itself creates or raises biological risk.
+  both: >
+    The paper substantively does both: it treats AI as a source of biological
+    risk AND develops or advocates AI as a protective tool, with neither
+    clearly secondary.
+  not_aixbio: >
+    The paper is not about the relationship between AI and biosecurity (e.g.
+    it concerns AI or biosecurity alone, or matched our keywords by accident).
+
+rules:
+  - Code the paper's own framing, not the topic's general reputation.
+  - A defensive tool counts as `threat` if the paper motivates it by AI-enabled risk (e.g. screening built to be robust to AI-designed sequences); it is `defence` if the threat it guards against is not AI-related.
+  - A passing mention (one sentence) of AI risk in an otherwise defensive paper does not make it `both`; use `defence`.
+  - Chemical-weapons papers count when they explicitly draw the analogy to biology or biosecurity; otherwise `not_aixbio`.
+  - If there is no abstract, judge from the title and lower your confidence.
+
+examples:
+  - title: "A machine learning toolkit for genetic engineering attribution to facilitate biosecurity"
+    code: defence
+    why: AI attributes engineered sequences to labs; no claim that AI raises biological risk.
+  - title: "Dual use of artificial-intelligence-powered drug discovery"
+    code: threat
+    why: Shows a generative model repurposed to design toxic molecules; framed as a misuse risk.
+  - title: "Can large language models democratize access to dual-use biotechnology?"
+    code: threat
+    why: Tests whether LLMs lower barriers to pandemic-capable agents.

@@ -607,9 +607,14 @@ def panel() -> None:
 @click.option("--identity", "identity_path", type=click.Path(exists=True, dir_okay=False), default=None,
               help="CSV of identity corrections (researcher_id, action = merge / exclude / flag, target, "
                    "reason): fold split IDs, drop conflated ones, flag e.g. trigger-event authors.")
+@click.option("--stance", "stance_path", type=click.Path(exists=True, dir_okay=False), default=None,
+              help="Final stance codes from `greylit stance merge` (adds n_aixbio_threat / n_aixbio_defence). "
+                   "Refused unless the review checkpoint passed.")
+@click.option("--allow-unreviewed", is_flag=True, default=False,
+              help="Use stance codes that have not passed review (exploratory builds only; recorded in the meta).")
 @click.option("--out", "out_dir", required=True, type=click.Path(file_okay=False))
 def panel_build(histories, arms_paths, treated_path, keep_arms, years, pre, max_team, min_pubs, affiliation_paths,
-                profiles_paths, orgs_paths, identity_path, out_dir) -> None:
+                profiles_paths, orgs_paths, identity_path, stance_path, allow_unreviewed, out_dir) -> None:
     """Build pubs, authorships, the researcher-year panel, FoR field counts
     and per-researcher pre-period covariates from Dimensions history JSONL
     files (.jsonl or .jsonl.gz)."""
@@ -619,6 +624,7 @@ def panel_build(histories, arms_paths, treated_path, keep_arms, years, pre, max_
         AI_TITLE_VERSION,
         add_profiles,
         apply_identity,
+        apply_stance,
         build_fields,
         build_panel,
         build_pubs,
@@ -639,7 +645,14 @@ def panel_build(histories, arms_paths, treated_path, keep_arms, years, pre, max_
         arms.append(pd.DataFrame({"id": sorted(ids), "arm": "treated"}))
     arms = pd.concat(arms).drop_duplicates("id", keep="last")
     arms = arms[arms.arm.isin(keep_arms.split(","))]
+    stance_report = None
+    if stance_path:  # check the review checkpoint before the (slow) build
+        from greylit.stance import read_final
+
+        stance_codes, stance_report = read_final(stance_path, allow_unreviewed=allow_unreviewed)
     pubs, auth = build_pubs(read_records(histories))
+    if stance_path:
+        pubs = apply_stance(pubs, stance_codes)
     flags: dict = {}
     identity = read_identity(identity_path) if identity_path else None
     if identity is not None:
@@ -669,6 +682,9 @@ def panel_build(histories, arms_paths, treated_path, keep_arms, years, pre, max_
             "min_pubs": min_pubs, "ai_title_version": AI_TITLE_VERSION,
             "identity": ({"file": str(identity_path), **identity.action.value_counts().to_dict()}
                          if identity is not None else None),
+            "stance": ({"file": str(stance_path), "status": stance_report.get("status"),
+                        "kappa_auto_vs_human": stance_report.get("kappa_auto_vs_human"),
+                        "allow_unreviewed": allow_unreviewed} if stance_report else None),
             "career_status": {f"{a}/{c}": int(n) for (a, c), n in res.groupby(["arm", "career_status"]).size().items()},
             "pre": list(pre), "max_team": max_team, "pubs": len(pubs),
             "pubs_with_for": int(pubs.has_for.sum()) if len(pubs) else 0}
@@ -728,3 +744,126 @@ def match_cem(researchers_csv, design_path, out_dir) -> None:
     pd.concat(cohort).to_csv(out / "cohort.csv", index=False)
     (out / "summary.json").write_text(json.dumps({n: r["summary"] for n, r in results.items()} |
                                                  {"_design": design}, indent=2, default=str), encoding="utf-8")
+
+
+@main.group()
+def stance() -> None:
+    """Stance coding of AI-biosecurity papers (threat / defence), with
+    human review checkpoints. Order: candidates -> (abstract pull) -> code
+    -> review-sheet -> [team codes the sheet] -> merge -> panel build --stance."""
+
+
+@stance.command("candidates")
+@click.argument("pubs_path", type=click.Path(exists=True, dir_okay=False))
+@click.option("--out", "out_path", required=True, type=click.Path(dir_okay=False),
+              help="CSV of papers to code; a .ids.txt of their Dimensions IDs is written next to it "
+                   "for the abstract pull (ids_file).")
+def stance_candidates(pubs_path, out_path) -> None:
+    """Papers flagged as AI + biosecurity (any stance), from panel/pubs.parquet."""
+    import pandas as pd
+
+    from greylit.stance import candidates
+
+    pubs = pd.read_parquet(pubs_path) if str(pubs_path).endswith(".parquet") else pd.read_csv(pubs_path)
+    c = candidates(pubs)
+    c.to_csv(out_path, index=False)
+    Path(out_path).with_suffix(".ids.txt").write_text("\n".join(c.pub_id.astype(str)) + "\n", encoding="utf-8")
+    click.echo(f"{len(c)} papers to code -> {out_path}")
+
+
+def _with_abstracts(cands, abstracts_paths):
+    import pandas as pd
+
+    from greylit.panel import read_records
+
+    ab = {r["id"]: r.get("abstract") for r in read_records(abstracts_paths) if r.get("id")}
+    out = cands.assign(abstract=cands.pub_id.astype(str).map(ab))
+    return out, int(out.abstract.notna().sum()) if len(out) else 0, pd
+
+
+@stance.command("code")
+@click.argument("candidates_path", type=click.Path(exists=True, dir_okay=False))
+@click.option("--abstracts", "abstracts_paths", multiple=True, type=click.Path(exists=True, dir_okay=False),
+              help="Dimensions JSONL with `abstract` for the candidates (the abstract pull).")
+@click.option("--codebook", "codebook_path", required=True, type=click.Path(exists=True, dir_okay=False))
+@click.option("--out", "out_path", required=True, type=click.Path(dir_okay=False),
+              help="Automated codes CSV (appended to; rerun to resume).")
+@click.option("--model", default=None, help="Model ID (default: greylit.stance.DEFAULT_MODEL).")
+@click.option("--effort", default="medium", show_default=True, type=click.Choice(["low", "medium", "high"]))
+@click.option("--limit", type=int, default=None, help="Code at most this many (a trial run).")
+def stance_code(candidates_path, abstracts_paths, codebook_path, out_path, model, effort, limit) -> None:
+    """Automated stance coding (needs Anthropic API credentials:
+    `ant auth login`, or ANTHROPIC_API_KEY)."""
+    import pandas as pd
+
+    from greylit.stance import DEFAULT_MODEL, code_records, load_codebook
+
+    cands = pd.read_csv(candidates_path, dtype={"pub_id": str})
+    cands, n_ab, _ = _with_abstracts(cands, abstracts_paths) if abstracts_paths else (cands, 0, None)
+    if limit:
+        cands = cands.head(limit)
+    click.echo(f"{len(cands)} papers, {n_ab} with abstracts")
+
+    def progress(i, n, row):
+        click.echo(f"  {i}/{n} {row['pub_id']}: {row['code']}", err=True)
+
+    res = code_records(cands, load_codebook(codebook_path), out_path, model=model or DEFAULT_MODEL,
+                       effort=effort, progress=progress)
+    click.echo(res.code.value_counts().to_string())
+
+
+@stance.command("review-sheet")
+@click.argument("auto_path", type=click.Path(exists=True, dir_okay=False))
+@click.argument("candidates_path", type=click.Path(exists=True, dir_okay=False))
+@click.option("--abstracts", "abstracts_paths", multiple=True, type=click.Path(exists=True, dir_okay=False))
+@click.option("--sample-frac", default=0.2, show_default=True)
+@click.option("--min-per-code", default=10, show_default=True)
+@click.option("--low-confidence", default=0.7, show_default=True)
+@click.option("--double-frac", default=0.3, show_default=True, help="Share of rows for a second coder.")
+@click.option("--seed", default=2021, show_default=True)
+@click.option("--out", "out_path", required=True, type=click.Path(dir_okay=False),
+              help=".xlsx (one sheet, coder columns first) or .csv.")
+def stance_review_sheet(auto_path, candidates_path, abstracts_paths, sample_frac, min_per_code, low_confidence,
+                        double_frac, seed, out_path) -> None:
+    """Checkpoint 1: the sheet the team codes by hand."""
+    import pandas as pd
+
+    from greylit.stance import review_sheet
+
+    auto = pd.read_csv(auto_path, dtype={"pub_id": str})
+    cands = pd.read_csv(candidates_path, dtype={"pub_id": str})
+    if abstracts_paths:
+        cands = _with_abstracts(cands, abstracts_paths)[0]
+    sheet = review_sheet(auto, cands, sample_frac=sample_frac, min_per_code=min_per_code,
+                         low_confidence=low_confidence, double_frac=double_frac, seed=seed)
+    if str(out_path).endswith(".xlsx"):
+        sheet.to_excel(out_path, index=False)
+    else:
+        sheet.to_csv(out_path, index=False)
+    click.echo(f"{len(sheet)} papers to review ({int(sheet.double_code.sum())} double-coded) -> {out_path}")
+    click.echo(sheet.review_reason.value_counts().to_string())
+
+
+@stance.command("merge")
+@click.argument("auto_path", type=click.Path(exists=True, dir_okay=False))
+@click.option("--reviews", "review_paths", multiple=True, required=True, type=click.Path(exists=True, dir_okay=False),
+              help="Filled review sheet(s) and/or manual code files (pub_id, code, coder, notes). Repeatable.")
+@click.option("--min-kappa", default=0.7, show_default=True)
+@click.option("--out", "out_path", required=True, type=click.Path(dir_okay=False))
+def stance_merge(auto_path, review_paths, min_kappa, out_path) -> None:
+    """Checkpoint 2: merge human codes over automated ones, report
+    agreement, and mark the codes passed or needing review."""
+    import pandas as pd
+
+    from greylit.stance import merge_reviews, write_final
+
+    auto = pd.read_csv(auto_path, dtype={"pub_id": str})
+    reviews = [pd.read_excel(p, dtype={"pub_id": str}) if str(p).endswith(".xlsx")
+               else pd.read_csv(p, dtype={"pub_id": str}) for p in review_paths]
+    final, report = merge_reviews(auto, reviews, min_kappa=min_kappa)
+    write_final(final, report, out_path)
+    click.echo(f"status: {report['status']}; kappa auto vs human {report['kappa_auto_vs_human']} "
+               f"(n={report['n_auto_vs_human']}), between coders {report['kappa_between_coders']} "
+               f"(n={report['n_double_coded']})")
+    for p in report["problems"]:
+        click.echo(f"  - {p}", err=True)
