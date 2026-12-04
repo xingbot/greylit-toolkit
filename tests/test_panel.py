@@ -274,3 +274,62 @@ def test_late_pre_ai_share():
     cov = researcher_covariates(panel, build_fields(pubs, auth, ["a", "b"])).set_index("researcher_id")
     assert cov.loc["a", "ai_share_late_pre"] == 0.5 and cov.loc["a", "n_pubs_late_pre"] == 2
     assert pd.isna(cov.loc["b", "ai_share_late_pre"])
+
+
+def test_identity_corrections(tmp_path):
+    from click.testing import CliRunner
+
+    from greylit.cli import main
+    from greylit.panel import apply_identity, read_identity
+    recs = [_rec("p1", 2018, ["t1", "c"]), _rec("p2", 2019, ["t1b", "c"]), _rec("p3", 2019, ["t1b"]),
+            _rec("p4", 2018, ["bad"]), _rec("p5", 2019, ["bad"]), _rec("p6", 2020, ["bad"]),
+            _rec("p7", 2017, ["e"]), _rec("p8", 2018, ["e"]), _rec("p9", 2019, ["e"]),
+            _rec("p10", 2019, ["t1", "t1b"])]                       # both IDs on one paper: counted once
+    idf = tmp_path / "identity.csv"
+    idf.write_text("researcher_id,action,target,reason\n"
+                   "t1b,merge,t1,same person split across IDs\n"
+                   "bad,exclude,,conflated profile\n"
+                   "e,flag,trigger_author,trigger-event author\n")
+    ident = read_identity(idf)
+    pubs, auth = build_pubs(recs)
+    arms = pd.DataFrame({"id": ["t1", "t1b", "bad", "e", "c"], "arm": ["treated"] * 4 + ["control"]})
+    a2, ar2, flags = apply_identity(auth, arms, ident)
+    assert set(ar2.id) == {"t1", "e", "c"} and flags == {"trigger_author": {"e"}}
+    assert (a2.researcher_id == "t1").sum() == 4 and not (a2.researcher_id == "t1b").any()
+    hist = tmp_path / "h.jsonl"
+    hist.write_text("\n".join(json.dumps(r) for r in recs))
+    armsf = tmp_path / "arms.csv"
+    arms.to_csv(armsf, index=False)
+    out = tmp_path / "panel"
+    res = CliRunner().invoke(main, ["panel", "build", str(hist), "--arms", str(armsf), "--identity", str(idf),
+                                    "--years", "2016", "2021", "--out", str(out)])
+    assert res.exit_code == 0, res.output
+    r = pd.read_csv(out / "researchers.csv").set_index("researcher_id")
+    assert r.loc["t1", "n_pubs_pre"] == 4 and "bad" not in r.index
+    assert bool(r.loc["e", "trigger_author"]) and not bool(r.loc["t1", "trigger_author"])
+    assert json.loads((out / "panel_meta.json").read_text())["identity"]["merge"] == 1
+
+
+def test_identity_rejects_bad_rows(tmp_path):
+    import pytest
+
+    from greylit.panel import read_identity
+    f = tmp_path / "i.csv"
+    f.write_text("researcher_id,action,target\nx,rename,y\n")
+    with pytest.raises(ValueError, match="unknown identity actions"):
+        read_identity(f)
+
+
+def test_aixbio_flag():
+    from greylit.panel import is_aixbio_title, is_biosec_title
+    assert is_aixbio_title("A machine learning toolkit for genetic engineering attribution to facilitate biosecurity")
+    assert is_aixbio_title("Can large language models democratize access to dual-use biotechnology?")
+    assert is_aixbio_title("Machine Learning in the Countering Weapons of Mass Destruction Fight")
+    assert not is_aixbio_title("Deep learning for pathogen detection in wastewater")        # AI in biology, not security
+    assert not is_aixbio_title("Biosafety cabinet airflow in BSL-3 laboratories")           # biosecurity, not AI
+    assert is_biosec_title("Gain-of-function research oversight") and not is_biosec_title("Prescription drug misuse")
+    recs = [_rec("p1", 2020, ["a"], title="Large language models and biological misuse risk"),
+            _rec("p2", 2020, ["a"], title="Biosecurity norms in synthetic biology")]
+    pubs, auth = build_pubs(recs)
+    row = build_panel(pubs, auth, ["a"], years=(2020, 2020)).iloc[0]
+    assert (row.n_ai, row.n_biosec, row.n_aixbio) == (1, 1, 1)

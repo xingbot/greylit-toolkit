@@ -97,6 +97,20 @@ _ML_METHOD = re.compile(
     re.IGNORECASE)
 _ML_ACRONYM = re.compile(r"\b(?:SVMs?|ANNs?|ANFIS|KNN)\b")  # case-sensitive
 AI_TITLE_VERSION = 3
+# Biosecurity topic in the title: with the AI flag it defines AI-biosecurity
+# work (``is_aixbio``), the paper type whose timing relative to the trigger
+# dates the hypotheses turn on. Bare "pandemic" and "pathogen" are left out
+# (COVID-era clinical and microbiology titles); they count only in the
+# compound phrases below.
+_BIOSEC_TITLE = re.compile(
+    r"\b(bio-?security|bio-?safety|bio-?risks?|biological risks?|biothreats?|biological threats?|"
+    r"bio-?weapons?|biological weapons?|biological warfare|bio-?terror\w*|bio-?defen[cs]e|"
+    r"biological attacks?|catastrophic biolog\w*|global catastrophic|dual[- ]use|"
+    r"gain[- ]of[- ]function|potential pandemic pathogens?|pandemic pathogens?|pandemic risks?|"
+    r"engineered (?:pandemics?|pathogens?)|(?:dna|nucleic acid|gene) synthesis screening|"
+    r"synthesis screening|screening (?:of )?(?:synthetic )?(?:dna|nucleic acid)|"
+    r"biological weapons convention|bwc|misuse of (?:biolog\w*|biotechnology))\b",
+    re.IGNORECASE)
 PREPRINT_TYPES = {"preprint"}
 
 
@@ -129,6 +143,27 @@ def is_ai_title(title: str | None) -> bool:
     if hits and all(h == "reinforcement learning" for h in hits) and _PSYCH_RL.search(title):
         hits = []
     return bool(hits or (_BARE_AI.search(title) and not _FLU.search(title)))
+
+
+# Extra bio-security phrases counted only alongside an AI term (alone they
+# are too broad: "drug misuse", "chem-bio" in chemistry teaching).
+_AIXBIO_EXTRA = re.compile(
+    r"\b(aix?bio|ai[- ]bio|bio[- ]ai|chem[- ]?bio|biological (?:misuse|capabilit\w*)|misuse|"
+    r"weapons of mass destruction|wmds?|high[- ]consequence biolog\w*|biological design tools?|"
+    r"synthetic nucleic acids?|non-?proliferation)\b",
+    re.IGNORECASE)
+
+
+def is_aixbio_title(title: str | None) -> bool:
+    """AI-biosecurity work: the AI title flag plus a biosecurity phrase
+    (or one of the AI-specific bio-risk phrases)."""
+    return is_ai_title(title) and bool(_BIOSEC_TITLE.search(title) or _AIXBIO_EXTRA.search(title))
+
+
+def is_biosec_title(title: str | None) -> bool:
+    """A biosecurity topic phrase in the title (biosecurity, dual use,
+    bioweapons, gain of function, synthesis screening, ...)."""
+    return bool(title) and bool(_BIOSEC_TITLE.search(title))
 
 
 def is_ml_method_title(title: str | None) -> bool:
@@ -256,6 +291,8 @@ def build_pubs(records: Iterable[dict]) -> tuple[pd.DataFrame, pd.DataFrame]:
             # are the robustness check, alone and as "either"
             "is_ai_for": ai_for, "is_ai_title": ai_title, "is_ai": ai_title, "is_ai_any": ai_for or ai_title,
             "is_ml_method": is_ml_method_title(r.get("title")),
+            "is_biosec": is_biosec_title(r.get("title")),
+            "is_aixbio": ai_title and is_aixbio_title(r.get("title")),
             "funders": "; ".join(funders), "cg_funded": "coefficient_giving" in funders,
             "network_funded": bool(funders),
         })
@@ -308,7 +345,8 @@ def collapse_versions(pubs: pd.DataFrame, authorships: pd.DataFrame) -> tuple[pd
     ``work_id`` column, returns the inputs unchanged."""
     if "work_id" not in pubs or (pubs.work_id == pubs.pub_id).all():
         return pubs, authorships
-    flags = [c for c in ("is_ai", "is_ai_for", "is_ai_title", "is_ai_any", "is_ml_method", "has_for",
+    flags = [c for c in ("is_ai", "is_ai_for", "is_ai_title", "is_ai_any", "is_ml_method", "is_biosec", "is_aixbio",
+                         "has_for",
                          "cg_funded", "network_funded")
              if c in pubs]
     keep = ["year", "times_cited", "n_authors", "is_preprint", *flags]
@@ -356,6 +394,7 @@ def build_panel(pubs: pd.DataFrame, authorships: pd.DataFrame, researchers: Iter
         "n_ai": g.is_ai.sum(), "n_ai_for": g.is_ai_for.sum(), "n_ai_title": g.is_ai_title.sum(),
         **({"n_ai_any": g.is_ai_any.sum()} if "is_ai_any" in a else {}),
         **({"n_ml_method": g.is_ml_method.sum()} if "is_ml_method" in a else {}),
+        **({"n_biosec": g.is_biosec.sum(), "n_aixbio": g.is_aixbio.sum()} if "is_aixbio" in a else {}),
         "n_with_for": g.has_for.sum(),
         "citations": g.times_cited.sum(),
         "n_cg_funded": g.cg_funded.sum(), "n_network_funded": g.network_funded.sum(),
@@ -446,6 +485,8 @@ def researcher_covariates(panel: pd.DataFrame, fields: pd.DataFrame, *, pre: tup
         "n_network_funded_pre": g.n_network_funded.sum(),
         "n_cg_funded_pre": g.n_cg_funded.sum(),
     })
+    if "n_aixbio" in pp:
+        out["n_aixbio_pre"] = g.n_aixbio.sum()
     if "rcr_sum" in pp:
         # field-normalised impact: mean Relative Citation Ratio (NIH iCite;
         # 1.0 = field average, field from the co-citation network, not FoR)
@@ -461,7 +502,7 @@ def researcher_covariates(panel: pd.DataFrame, fields: pd.DataFrame, *, pre: tup
     out["ai_share_late_pre"] = (late.n_ai / late.n_pubs).where(late.n_pubs > 0).reindex(out.index)
     # robustness measures: field-code flag alone, either flag, applied ML methods
     for col, name in (("n_ai_for", "ai_for_share_pre"), ("n_ai_any", "ai_any_share_pre"),
-                      ("n_ml_method", "ml_method_share_pre")):
+                      ("n_ml_method", "ml_method_share_pre"), ("n_biosec", "biosec_share_pre")):
         if col in pp:
             out[name] = (g[col].sum() / out.n_pubs_pre).where(out.n_pubs_pre > 0)
     out["preprint_share_pre"] = (out.n_preprints_pre / out.n_pubs_pre).where(out.n_pubs_pre > 0)
@@ -510,6 +551,52 @@ def add_profiles(researchers: pd.DataFrame, profiles: Iterable[dict] = (), orgs:
     if "org_pre" in out:
         out = out.merge(org, on="org_pre", how="left")
     return out
+
+
+IDENTITY_ACTIONS = ("merge", "exclude", "flag")
+
+
+def read_identity(path: str | Path) -> pd.DataFrame:
+    """Identity corrections: CSV with ``researcher_id, action, target,
+    reason``. ``merge`` folds a split ID into ``target`` (the canonical
+    ID); ``exclude`` drops an ID from the study arms (a conflated profile
+    mixing several people); ``flag`` sets a boolean researcher column named
+    by ``target`` (e.g. ``trigger_author``) for design-level rules."""
+    df = pd.read_csv(path, dtype=str).fillna("")
+    missing = {"researcher_id", "action", "target"} - set(df.columns)
+    if missing:
+        raise ValueError(f"identity file needs columns {sorted(missing)}")
+    bad = set(df.action) - set(IDENTITY_ACTIONS)
+    if bad:
+        raise ValueError(f"unknown identity actions {sorted(bad)}; use {IDENTITY_ACTIONS}")
+    if (df.action.isin(["merge", "flag"]) & (df.target == "")).any():
+        raise ValueError("merge and flag rows need a target")
+    return df
+
+
+def apply_identity(authorships: pd.DataFrame, arms: pd.DataFrame, identity: pd.DataFrame
+                   ) -> tuple[pd.DataFrame, pd.DataFrame, dict[str, set[str]]]:
+    """Apply identity corrections before the panel is built. Returns
+    ``(authorships, arms, flags)``: merged IDs rewritten to their target in
+    both tables (one authorship per paper and person, affiliation-bearing
+    rows kept), excluded IDs removed from ``arms`` (``id, arm``), and
+    ``{flag column: researcher IDs}``."""
+    merge = identity[identity.action == "merge"]
+    canon = dict(zip(merge.researcher_id, merge.target))
+    a = authorships.copy()
+    if canon:
+        a["researcher_id"] = a.researcher_id.replace(canon)
+        if "org_id" in a:
+            a = a.sort_values("org_id", na_position="last", kind="stable")
+        a = a.drop_duplicates(["pub_id", "researcher_id"]).sort_index()
+    ar = arms.copy()
+    ar["id"] = ar["id"].replace(canon)
+    ar = ar.drop_duplicates("id")
+    ar = ar[~ar["id"].isin(set(identity.loc[identity.action == "exclude", "researcher_id"]))]
+    flags: dict[str, set[str]] = {}
+    for rid, col in identity.loc[identity.action == "flag", ["researcher_id", "target"]].values:
+        flags.setdefault(col, set()).add(canon.get(rid, rid))
+    return a, ar, flags
 
 
 def career_status(researchers: pd.DataFrame, *, min_pubs: int = 3, pre_end: int = 2021) -> pd.Series:

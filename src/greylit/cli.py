@@ -604,9 +604,12 @@ def panel() -> None:
               help="JSONL of Dimensions researcher profiles (career age). Repeatable.")
 @click.option("--orgs", "orgs_paths", multiple=True, type=click.Path(exists=True, dir_okay=False),
               help="JSONL of Dimensions organisations (pre-period institution type). Repeatable.")
+@click.option("--identity", "identity_path", type=click.Path(exists=True, dir_okay=False), default=None,
+              help="CSV of identity corrections (researcher_id, action = merge / exclude / flag, target, "
+                   "reason): fold split IDs, drop conflated ones, flag e.g. trigger-event authors.")
 @click.option("--out", "out_dir", required=True, type=click.Path(file_okay=False))
 def panel_build(histories, arms_paths, treated_path, keep_arms, years, pre, max_team, min_pubs, affiliation_paths,
-                profiles_paths, orgs_paths, out_dir) -> None:
+                profiles_paths, orgs_paths, identity_path, out_dir) -> None:
     """Build pubs, authorships, the researcher-year panel, FoR field counts
     and per-researcher pre-period covariates from Dimensions history JSONL
     files (.jsonl or .jsonl.gz)."""
@@ -615,10 +618,12 @@ def panel_build(histories, arms_paths, treated_path, keep_arms, years, pre, max_
     from greylit.panel import (
         AI_TITLE_VERSION,
         add_profiles,
+        apply_identity,
         build_fields,
         build_panel,
         build_pubs,
         career_status,
+        read_identity,
         read_records,
         researcher_covariates,
         write_panel,
@@ -635,12 +640,18 @@ def panel_build(histories, arms_paths, treated_path, keep_arms, years, pre, max_
     arms = pd.concat(arms).drop_duplicates("id", keep="last")
     arms = arms[arms.arm.isin(keep_arms.split(","))]
     pubs, auth = build_pubs(read_records(histories))
+    flags: dict = {}
+    identity = read_identity(identity_path) if identity_path else None
+    if identity is not None:
+        auth, arms, flags = apply_identity(auth, arms, identity)
     ids = list(arms.id)
     pnl = build_panel(pubs, auth, ids, years=tuple(years), max_team=max_team)
     fields = build_fields(pubs, auth, ids)
     org_pubs, org_auth = pubs, auth
     if affiliation_paths:
         xp, xa = build_pubs(read_records(affiliation_paths))
+        if identity is not None:
+            xa = apply_identity(xa, arms, identity)[0]
         org_pubs = pd.concat([pubs[["pub_id", "year"]], xp[["pub_id", "year"]]]).drop_duplicates("pub_id")
         # Affiliation-bearing rows first: slim history records have none, and
         # the same paper often appears in both inputs.
@@ -651,9 +662,13 @@ def panel_build(histories, arms_paths, treated_path, keep_arms, years, pre, max_
     if profiles_paths or orgs_paths:
         res = add_profiles(res, read_records(profiles_paths), read_records(orgs_paths), ref_year=pre[1])
     res["career_status"] = career_status(res, min_pubs=min_pubs, pre_end=pre[1])
+    for col, members in flags.items():
+        res[col] = res.researcher_id.isin(members)
     pnl = pnl.merge(res[["researcher_id", "arm", "career_status"]], on="researcher_id")
     meta = {"histories": list(histories), "arms": dict(arms.arm.value_counts()), "years": list(years),
             "min_pubs": min_pubs, "ai_title_version": AI_TITLE_VERSION,
+            "identity": ({"file": str(identity_path), **identity.action.value_counts().to_dict()}
+                         if identity is not None else None),
             "career_status": {f"{a}/{c}": int(n) for (a, c), n in res.groupby(["arm", "career_status"]).size().items()},
             "pre": list(pre), "max_team": max_team, "pubs": len(pubs),
             "pubs_with_for": int(pubs.has_for.sum()) if len(pubs) else 0}

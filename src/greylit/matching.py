@@ -183,7 +183,8 @@ def run_design(researchers: pd.DataFrame, design: Mapping[str, object], *, id_co
     pool), optional ``derive`` ({new column: {transform: source column}},
     transforms ``log`` (of values clipped at 1), ``log1p`` and ``int_str``
     (floats like 31.0 as the category "31")), optional
-    ``k`` and ``seed``, and ``groups``: {name: {treated: query, spec:
+    ``k`` and ``seed``, optional ``flags`` (boolean researcher columns from
+    an identity file, filled with False when absent), and ``groups``: {name: {treated: query, spec:
     coarsening, k?}}. Returns {name: {"matched", "pairs", "balance",
     "summary"}}."""
     r = researchers.copy()
@@ -192,6 +193,8 @@ def run_design(researchers: pd.DataFrame, design: Mapping[str, object], *, id_co
         if fn not in _TRANSFORMS:
             raise ValueError(f"derive {col!r}: unknown transform {fn!r}; choose from {sorted(_TRANSFORMS)}")
         r[col] = _TRANSFORMS[fn](r[src])
+    for col in design.get("flags") or []:   # identity flags absent without an identity file: all False
+        r[col] = r[col].fillna(False).astype(bool) if col in r else False
     r = r.set_index(id_col)
     controls = r.query(design["controls"], engine="python")
     out = {}

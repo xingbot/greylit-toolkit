@@ -9,6 +9,11 @@
 seed: 2021
 k: 5
 controls: "arm == 'control' and career_status == 'incumbent'"
+# Identity flags (greylit panel build --identity): trigger-event authors are
+# left out of every treated group (their papers date the "shock", so they
+# cannot also be treated by it); their close pre-2023 collaborators are left
+# out in the *_no_collab robustness groups.
+flags: [trigger_author, trigger_collaborator]
 derive:                    # named transforms only (log, log1p, int_str)
   log_pubs_pre: {log: n_pubs_pre}
   top_division: {int_str: top_division_pre}   # FoR division "31", not 31.0
@@ -44,19 +49,19 @@ _ai_spec: &ai
 
 groups:
   bio_origin:          # treated incumbents with < 20% AI papers pre-2022
-    treated: "arm == 'treated' and career_status == 'incumbent' and ai_share_pre < 0.2"
+    treated: "arm == 'treated' and career_status == 'incumbent' and ai_share_pre < 0.2 and trigger_author == False"
     spec: *main
   ai_origin:           # treated incumbents with >= 20% AI papers pre-2022
-    treated: "arm == 'treated' and career_status == 'incumbent' and ai_share_pre >= 0.2"
+    treated: "arm == 'treated' and career_status == 'incumbent' and ai_share_pre >= 0.2 and trigger_author == False"
     spec: *ai
   ai_origin_loose:     # robustness: matches every AI-origin researcher, looser AI-share balance
-    treated: "arm == 'treated' and career_status == 'incumbent' and ai_share_pre >= 0.2"
+    treated: "arm == 'treated' and career_status == 'incumbent' and ai_share_pre >= 0.2 and trigger_author == False"
     spec: {<<: *ai, ai_share_pre: [-0.001, 0.2, 0.5, 1.0]}
   coauthor:            # spillover arm: pre-2022 coauthors of treated researchers
     treated: "arm == 'coauthor' and career_status == 'incumbent'"
     spec: *main
   bio_origin_division:  # robustness: the earlier spec (exact FoR division, raw citations per paper)
-    treated: "arm == 'treated' and career_status == 'incumbent' and ai_share_pre < 0.2"
+    treated: "arm == 'treated' and career_status == 'incumbent' and ai_share_pre < 0.2 and trigger_author == False"
     spec:
       <<: *main
       rcr_mean_pre: null
@@ -67,18 +72,25 @@ groups:
   # split and the AI-share matching both use ai_any_share_pre, so the
   # robustness outcome is compared within a split defined the same way.
   bio_origin_any:
-    treated: "arm == 'treated' and career_status == 'incumbent' and ai_any_share_pre < 0.2"
+    treated: "arm == 'treated' and career_status == 'incumbent' and ai_any_share_pre < 0.2 and trigger_author == False"
     spec: {<<: *main, ai_share_pre: null, ai_any_share_pre: [-0.001, 0, 0.05, 0.1, 0.2, 1.0]}
   ai_origin_any:
-    treated: "arm == 'treated' and career_status == 'incumbent' and ai_any_share_pre >= 0.2"
+    treated: "arm == 'treated' and career_status == 'incumbent' and ai_any_share_pre >= 0.2 and trigger_author == False"
     spec: {<<: *ai, ai_share_pre: null, ai_any_share_pre: [-0.001, 0.1, 0.2, 0.3, 0.5, 0.7, 0.9, 1.0]}
   # Robustness: also match on AI share in 2020-21, so controls share the
   # treated researchers' late pre-period trajectory, not only their 2016-21
   # average (bio-origin treated diverge from 2019). "missing" = no works in
   # 2020-21, its own bin.
   bio_origin_trend:
-    treated: "arm == 'treated' and career_status == 'incumbent' and ai_share_pre < 0.2"
+    treated: "arm == 'treated' and career_status == 'incumbent' and ai_share_pre < 0.2 and trigger_author == False"
     spec: {<<: *main, ai_share_late_pre: [-0.001, 0, 0.05, 0.15, 1.0]}
   coauthor_trend:
     treated: "arm == 'coauthor' and career_status == 'incumbent'"
     spec: {<<: *main, ai_share_late_pre: [-0.001, 0, 0.05, 0.15, 1.0]}
+  # Robustness: also leave out trigger authors' close pre-2023 collaborators.
+  bio_origin_no_collab:
+    treated: "arm == 'treated' and career_status == 'incumbent' and ai_share_pre < 0.2 and trigger_author == False and trigger_collaborator == False"
+    spec: *main
+  ai_origin_no_collab:
+    treated: "arm == 'treated' and career_status == 'incumbent' and ai_share_pre >= 0.2 and trigger_author == False and trigger_collaborator == False"
+    spec: *ai
