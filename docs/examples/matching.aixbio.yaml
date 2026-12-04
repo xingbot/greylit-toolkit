@@ -1,5 +1,8 @@
 # Matching design for the AIxBio treated-vs-control comparison
 # (`greylit match cem panel/researchers.csv --design matching.aixbio.yaml --out match/`).
+# AI share (ai_share_pre) uses the main AI measure, the title flag (see
+# greylit.panel); ai_any_share_pre and ai_for_share_pre are robustness
+# measures, and ml_method_share_pre (applied ML methods) is reported only.
 # Coarsened exact matching on pre-period (2016-2021) characteristics;
 # incumbents only (>= 3 pre-period publications, the same rule for every
 # arm). Bins are right-closed; "inf" is infinity.
@@ -12,7 +15,7 @@ derive:                    # named transforms only (log, log1p, int_str)
 # Balance is also reported on variables not matched on (raw citations,
 # exact FoR division, RCR coverage) as diagnostics.
 balance: [log_pubs_pre, rcr_mean_pre, rcr_coverage_pre, cites_per_paper_pre, field_group_pre, top_division,
-          career_age, org_pre_type, ai_share_pre]
+          career_age, org_pre_type, ai_share_pre, ai_any_share_pre, ml_method_share_pre]
 
 # Impact is the mean Relative Citation Ratio of pre-period works (1.0 = field
 # average; field defined by co-citation, not by FoR codes). RCR exists only
@@ -30,10 +33,11 @@ _main_spec: &main
   ai_share_pre: [-0.001, 0, 0.05, 0.1, 0.2, 1.0]
 
 # AI-origin treated are matched more coarsely (computing-heavy controls are
-# rare); AI share is binned finely so it stays balanced.
+# rare); AI share is binned finely so it stays balanced. No RCR here: a third
+# of AI-origin researchers have no PubMed papers, and RCR bins cost matches
+# without improving RCR balance (it stays in the balance report).
 _ai_spec: &ai
   n_pubs_pre: [2.5, 10, inf]
-  rcr_mean_pre: [-0.001, 1, inf]
   career_age: [-inf, 10, inf]
   field_group_pre: {map: {computing: CS}, default: nonCS}
   ai_share_pre: [-0.001, 0.1, 0.2, 0.3, 0.5, 0.7, 0.9, 1.0]

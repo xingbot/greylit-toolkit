@@ -21,9 +21,13 @@ researcher ID:
 Artificial Intelligence, 4611 Machine Learning). ``is_ai_title``: an
 AI phrase in the title, or an upper-case "AI" in a title without
 avian-influenza cues (in infectious-disease venues "AI" often means avian
-influenza). ``is_ai`` is either. Keep the
-two flags separate in analyses so the classification is a robustness
-choice, not a hidden one.
+influenza). ``is_ai`` (the main measure, behind ``n_ai`` and ``ai_share``)
+is the title flag: a hand check of control papers found the field-code-only
+flag mostly classical AI (logic, Bayesian networks, planning) or noise,
+since Dimensions assigns FoR codes with a classifier. ``is_ai_any`` (either
+flag) and ``is_ai_for`` are robustness measures. ``is_ml_method`` flags
+applied machine-learning methods (random forests, SVMs, gradient
+boosting, ...) separately; it is not part of the AI measure.
 
 **Coauthor freshness / persistence** (Boekhout et al. 2025): for each
 researcher-year, coauthors on that year's papers (papers with at most
@@ -69,12 +73,30 @@ _AI_TITLE_V2 = re.compile(
     r"generative (?:models?|adversarial|pre-?trained|design tools?)|gans?|variational autoencoders?|autoencoders?|"
     r"(?:denoising|latent|text-to-image|score-based) diffusion|diffusion (?:generative|probabilistic) models?|"
     r"alphafold\d?|rosettafold|esmfold|protein language|structure prediction networks?|"
-    r"prompt(?:ing| tuning| engineering)|in-context learning|fine-?tun(?:ing|ed) (?:\w+ ){0,3}models?|"
+    r"prompt (?:tuning|engineering)|in-context learning|fine-?tun(?:ing|ed) (?:\w+ ){0,3}models?|"
     r"chain[- ]of[- ]thought|speculative decoding|jailbreak\w*|mechanistic interpretability|ai alignment|"
     r"agentic|ai agents?|autonomous agents?|multi-agent (?:systems?|reinforcement)|"
     r"algorithmic (?:bias|fairness|decision[- ]making)|knowledge graph embeddings?|frontier (?:ai|models?))\b",
     re.IGNORECASE)
-AI_TITLE_VERSION = 2
+# v3 (hand check of control papers): bare "prompting" dropped (an ordinary
+# verb, "prompting citizens to act"); "reinforcement learning" in a
+# behavioural or neuroscience title is the psychological sense.
+_PSYCH_RL = re.compile(r"\b(?:impaired|psychosis|schizophren\w*|depress\w*|anhedoni\w*|dopamin\w*|striat\w*|"
+                       r"reward|behaviou?ral|f?mri|eeg|near-infrared|patients?|adolescents?|addiction)\b",
+                       re.IGNORECASE)
+# Applied machine-learning methods: a separate flag (``is_ml_method``), not
+# part of the AI measure. These tools were in routine use (epidemiology,
+# engineering, remote sensing) well before 2022, and using them is a
+# different activity from AI research or building AI as a product.
+_ML_METHOD = re.compile(
+    r"\b(random forests?|gradient[- ]boost(?:ing|ed)(?: \w+)?|xgboost|lightgbm|catboost|adaboost|"
+    r"support vector (?:machines?|regression|classif\w*)|k-nearest neighbou?rs?|naive bayes|"
+    r"automl|automated machine learning|object detection|named[- ]entity recognition|"
+    r"adversarial (?:attacks?|examples?|training|robustness)|learning algorithms?|"
+    r"ensemble (?:classifiers?|models?|methods?)|boosted regression trees?)\b",
+    re.IGNORECASE)
+_ML_ACRONYM = re.compile(r"\b(?:SVMs?|ANNs?|ANFIS|KNN)\b")  # case-sensitive
+AI_TITLE_VERSION = 3
 PREPRINT_TYPES = {"preprint"}
 
 
@@ -103,8 +125,18 @@ def is_ai_title(title: str | None) -> bool:
     avian-influenza cues (where "AI" usually means avian influenza)."""
     if not title:
         return False
-    return bool(_AI_TITLE.search(title) or _AI_TITLE_V2.search(title)
-                or (_BARE_AI.search(title) and not _FLU.search(title)))
+    hits = [m.group(0).lower() for rx in (_AI_TITLE, _AI_TITLE_V2) for m in rx.finditer(title)]
+    if hits and all(h == "reinforcement learning" for h in hits) and _PSYCH_RL.search(title):
+        hits = []
+    return bool(hits or (_BARE_AI.search(title) and not _FLU.search(title)))
+
+
+def is_ml_method_title(title: str | None) -> bool:
+    """A named applied machine-learning method in the title (random
+    forests, gradient boosting, SVMs, object detection, ...)."""
+    if not title:
+        return False
+    return bool(_ML_METHOD.search(title) or _ML_ACRONYM.search(title))
 
 
 def for_codes(record: dict) -> list[str]:
@@ -220,7 +252,10 @@ def build_pubs(records: Iterable[dict]) -> tuple[pd.DataFrame, pd.DataFrame]:
             "n_authors": n_authors, "n_refs": len(r.get("reference_ids") or []),
             "has_for": bool(codes), "for_codes": "; ".join(codes),
             "for_divisions": "; ".join(sorted({c[:2] for c in codes})),
-            "is_ai_for": ai_for, "is_ai_title": ai_title, "is_ai": ai_for or ai_title,
+            # main AI measure = title flag; field codes (classifier-assigned)
+            # are the robustness check, alone and as "either"
+            "is_ai_for": ai_for, "is_ai_title": ai_title, "is_ai": ai_title, "is_ai_any": ai_for or ai_title,
+            "is_ml_method": is_ml_method_title(r.get("title")),
             "funders": "; ".join(funders), "cg_funded": "coefficient_giving" in funders,
             "network_funded": bool(funders),
         })
@@ -273,7 +308,8 @@ def collapse_versions(pubs: pd.DataFrame, authorships: pd.DataFrame) -> tuple[pd
     ``work_id`` column, returns the inputs unchanged."""
     if "work_id" not in pubs or (pubs.work_id == pubs.pub_id).all():
         return pubs, authorships
-    flags = [c for c in ("is_ai", "is_ai_for", "is_ai_title", "has_for", "cg_funded", "network_funded")
+    flags = [c for c in ("is_ai", "is_ai_for", "is_ai_title", "is_ai_any", "is_ml_method", "has_for",
+                         "cg_funded", "network_funded")
              if c in pubs]
     keep = ["year", "times_cited", "n_authors", "is_preprint", *flags]
     if "rcr" in pubs:
@@ -318,6 +354,8 @@ def build_panel(pubs: pd.DataFrame, authorships: pd.DataFrame, researchers: Iter
         "n_records": n_records,
         "n_preprints": g.is_preprint.sum(),
         "n_ai": g.is_ai.sum(), "n_ai_for": g.is_ai_for.sum(), "n_ai_title": g.is_ai_title.sum(),
+        **({"n_ai_any": g.is_ai_any.sum()} if "is_ai_any" in a else {}),
+        **({"n_ml_method": g.is_ml_method.sum()} if "is_ml_method" in a else {}),
         "n_with_for": g.has_for.sum(),
         "citations": g.times_cited.sum(),
         "n_cg_funded": g.cg_funded.sum(), "n_network_funded": g.network_funded.sum(),
@@ -416,6 +454,11 @@ def researcher_covariates(panel: pd.DataFrame, fields: pd.DataFrame, *, pre: tup
         n_rcr = out.n_with_rcr_pre.where(out.n_with_rcr_pre > 0).astype(float)
         out["rcr_mean_pre"] = g.rcr_sum.sum().astype(float) / n_rcr
     out["ai_share_pre"] = (out.n_ai_pre / out.n_pubs_pre).where(out.n_pubs_pre > 0)
+    # robustness measures: field-code flag alone, either flag, applied ML methods
+    for col, name in (("n_ai_for", "ai_for_share_pre"), ("n_ai_any", "ai_any_share_pre"),
+                      ("n_ml_method", "ml_method_share_pre")):
+        if col in pp:
+            out[name] = (g[col].sum() / out.n_pubs_pre).where(out.n_pubs_pre > 0)
     out["preprint_share_pre"] = (out.n_preprints_pre / out.n_pubs_pre).where(out.n_pubs_pre > 0)
     out["cites_per_paper_pre"] = (out.citations_pre / out.n_pubs_pre).where(out.n_pubs_pre > 0)
     if "n_with_rcr_pre" in out:

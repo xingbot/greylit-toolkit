@@ -236,3 +236,28 @@ def test_rcr_and_field_groups():
     assert cov.loc["a", "top_division_pre"] == "42"
     assert cov.loc["a", "field_group_pre"] == "life_biomed"
     assert cov.loc["b", "field_group_pre"] == "computing"
+
+
+def test_ai_title_v3_and_ml_methods():
+    from greylit.panel import is_ml_method_title
+    assert not is_ai_title("Procedural Justice and Street-Level Bureaucrats in Prompting Citizens to Act as Vigilantes")
+    assert is_ai_title("Prompt engineering for clinical question answering")
+    assert not is_ai_title("Insights into psychosis risk: impaired reinforcement learning in a behavioral task")
+    assert is_ai_title("Deep reinforcement learning for sepsis treatment in ICU patients")   # other AI term
+    assert is_ai_title("Multi-agent reinforcement learning for smart grids")
+    assert is_ml_method_title("Comparison of Random Forest and Gradient Boosting Machine Models")
+    assert is_ml_method_title("Groundwater level with ANFIS, SVM, and ANN")
+    assert is_ml_method_title("Low-cost object detection models for traffic control devices")
+    assert not is_ml_method_title("Ann Arbor case study of vaccine uptake")          # 'Ann' the name
+    assert not is_ml_method_title("A decision tree for outbreak response")
+    assert not is_ai_title("Comparison of Random Forest and Gradient Boosting Machine Models")  # ML method only
+
+
+def test_main_ai_measure_is_title_flag():
+    recs = [_rec("p1", 2019, ["a"], title="Scheduling jobs with deterioration effect",
+                 category_for=[{"name": "4602 Artificial Intelligence"}]),
+            _rec("p2", 2019, ["a"], title="Large language models and biosecurity"),
+            _rec("p3", 2019, ["a"], title="Random forests for outbreak detection")]
+    pubs, auth = build_pubs(recs)
+    row = build_panel(pubs, auth, ["a"], years=(2019, 2019)).iloc[0]
+    assert (row.n_ai, row.n_ai_for, row.n_ai_any, row.n_ml_method) == (1, 1, 2, 1)
