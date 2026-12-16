@@ -18,6 +18,12 @@ the study window; a blank ``start_year`` means undatable, and the tie is
 then left out of every year-based measure and listed in the check report).
 Dating stops later careers leaking backwards onto earlier papers.
 
+``confidence`` is ``high`` (blank means high) or ``low``. Use ``low`` for
+a connection the evidence supports only in part, e.g. a later role is
+documented but nothing shows a tie in the earlier years. The main
+measures (``tie_stated``, ``tie_any``) use high-confidence ties only;
+``tie_any_incl_low`` adds the low-confidence ones, for robustness.
+
 Every row needs a second person to check it (``checked_by`` different from
 ``coder``, ``check`` = confirmed / rejected / revise). ``greylit ties check``
 writes the checkpoint; ``greylit panel build --ties`` refuses a file whose
@@ -25,9 +31,13 @@ checkpoint has not passed unless ``--allow-unchecked`` (recorded in the
 panel's meta). Rows are research data about named people: keep the file out
 of the public repository.
 
-``seed_from_records`` proposes ``stated`` rows from acknowledgement and
-funding text (sentences naming a known funder, assigned to authors by
-initials or surname) so coders confirm rather than type them.
+``seed_from_records`` proposes rows from acknowledgement and funding text
+(sentences naming a known funder) so coders confirm rather than type them.
+A sentence assigned to authors by initials or surname gives a ``stated``
+row. A sentence naming no individual (e.g. "gifts from X to MIT") gives
+an ``institutional`` row with no researcher: coders assign it to study
+researchers in the funded department, lab or centre that year (one row
+each), or reject it.
 """
 
 from __future__ import annotations
@@ -45,8 +55,9 @@ from greylit.funding.grants import FUNDERS, funder_key, funders_in_text
 TIE_TYPES = ("stated", "institutional", "network")
 CHECKS = ("confirmed", "rejected", "revise")
 SOURCE_TYPES = ("paper", "web", "cv", "linkedin", "interview", "grants_db", "other")
+CONFIDENCE = ("high", "low")
 COLUMNS = ["tie_id", "researcher_id", "name", "funder", "tie_type", "via", "role", "start_year", "end_year",
-           "evidence", "source_type", "source", "pub_id", "proposed_by", "coder", "checked_by", "check", "notes"]
+           "confidence", "evidence", "source_type", "source", "pub_id", "proposed_by", "coder", "checked_by", "check", "notes"]
 
 
 # --- seeding stated ties from acknowledgements ---------------------------------
@@ -129,11 +140,13 @@ def _who(sentence: str, key: str, authors: list[Mapping]) -> tuple[list[Mapping]
 
 
 def seed_from_records(records: Iterable[Mapping], researcher_ids: set[str] | None = None) -> pd.DataFrame:
-    """Proposed ``stated`` ties from funding text, one row per researcher,
-    funder and year (several papers in a year are listed together in
-    ``pub_id`` / ``source``; ``evidence`` quotes the first). A sentence
-    naming a funder but no author (e.g. "gifts from X to MIT") becomes a
-    row per paper with no researcher, for coders to assign or reject.
+    """Proposed ties from funding text. A sentence that names authors gives
+    ``stated`` rows, one per researcher, funder and year (several papers in
+    a year are listed together in ``pub_id`` / ``source``; ``evidence``
+    quotes the first). A sentence naming a funder but no author (e.g.
+    "gifts from X to MIT") gives one ``institutional`` row per paper with
+    no researcher, its ``notes`` listing the study researchers on the
+    paper, for coders to assign to members of the funded unit or reject.
     ``proposed_by`` says how the author was identified, so checkers can
     sort the less certain rows first."""
     rows = []
@@ -148,11 +161,18 @@ def seed_from_records(records: Iterable[Mapping], researcher_ids: set[str] | Non
                 targets = [a for a in named if researcher_ids is None or a["researcher_id"] in researcher_ids]
                 if named and not targets:
                     continue  # names only researchers outside the study
+                study = [a for a in authors if researcher_ids is None or a["researcher_id"] in researcher_ids]
+                if not named and not study:
+                    continue  # no study researcher on the paper to assign it to
+                hint = "study researchers on this paper: " + "; ".join(
+                    f"{a.get('first_name', '')} {a.get('last_name', '')} ({a['researcher_id']})".strip()
+                    for a in study)
                 for a in targets or [{}]:
                     rows.append({
                         "researcher_id": a.get("researcher_id", ""),
                         "name": f"{a.get('first_name', '')} {a.get('last_name', '')}".strip(),
-                        "funder": k, "tie_type": "stated", "start_year": r.get("year"), "end_year": r.get("year"),
+                        "funder": k, "tie_type": "stated" if a else "institutional",
+                        "notes": "" if a else hint, "start_year": r.get("year"), "end_year": r.get("year"),
                         "evidence": _snippet(sent, k), "source_type": "paper",
                         "source": f"doi:{r['doi']}" if r.get("doi") else r.get("id"), "pub_id": r.get("id"),
                         "proposed_by": how, "title": r.get("title")})
@@ -165,7 +185,7 @@ def seed_from_records(records: Iterable[Mapping], researcher_ids: set[str] | Non
                           evidence=("evidence", "first"), source_type=("source_type", "first"),
                           source=("source", lambda s: "; ".join(dict.fromkeys(map(str, s)))),
                           pub_id=("pub_id", lambda s: "; ".join(dict.fromkeys(map(str, s)))),
-                          proposed_by=("proposed_by", "max"),
+                          proposed_by=("proposed_by", "max"), notes=("notes", "first"),
                           title=("title", "first"))
     loose = out[out.researcher_id == ""].drop_duplicates(["pub_id", "funder"])
     out = pd.concat([collapsed, loose], ignore_index=True)
@@ -203,8 +223,9 @@ def read_ties(path: str | Path) -> pd.DataFrame:
         if c not in df:
             df[c] = ""
     df = df[df[COLUMNS].apply(lambda r: any(str(v).strip() for v in r), axis=1)]  # blank lines
-    for c in ("tie_type", "check", "source_type"):
+    for c in ("tie_type", "check", "source_type", "confidence"):
         df[c] = df[c].str.strip().str.lower()
+    df["confidence"] = df.confidence.replace("", "high")
     errs = []
     bad = sorted(set(df.tie_type) - set(TIE_TYPES))
     if bad:
@@ -212,6 +233,9 @@ def read_ties(path: str | Path) -> pd.DataFrame:
     bad = sorted(set(df.check) - set(CHECKS) - {""})
     if bad:
         errs.append(f"check must be one of {CHECKS} or blank; found {bad}")
+    bad = sorted(set(df.confidence) - set(CONFIDENCE))
+    if bad:
+        errs.append(f"confidence must be one of {CONFIDENCE} or blank (= high); found {bad}")
     bad = sorted(set(df.source_type) - set(SOURCE_TYPES) - {""})
     if bad:
         errs.append(f"source_type must be one of {SOURCE_TYPES} or blank; found {bad}")
@@ -260,6 +284,7 @@ def check_ties(ties: pd.DataFrame) -> dict:
         "rows": len(t),
         "confirmed": int(conf.sum()), "rejected": int((t.check == "rejected").sum()),
         "by_type": t[conf].tie_type.value_counts().to_dict(),
+        "low_confidence": int((conf & (t.confidence == "low")).sum()),
         "by_funder": t[conf].funder_key.value_counts().to_dict(),
         "researchers": int(t[conf].researcher_id.nunique()),
         "funders_not_in_registry": unknown,
@@ -289,41 +314,50 @@ def load_checked(path: str | Path, *, allow_unchecked: bool = False) -> tuple[pd
 # --- panel measures -------------------------------------------------------------
 
 def active_years(ties: pd.DataFrame, years: tuple[int, int]) -> pd.DataFrame:
-    """One row per researcher, year and tie type in which a tie was active
-    (blank end_year = active to the end of ``years``)."""
+    """One row per researcher, year, tie type and confidence in which a tie
+    was active (blank end_year = active to the end of ``years``)."""
     y0, y1 = years
+    conf = ties.confidence if "confidence" in ties else pd.Series("high", index=ties.index)
     rows = []
-    for t in ties.itertuples():
+    for t, c in zip(ties.itertuples(), conf):
         end = y1 if pd.isna(t.end_year) else min(int(t.end_year), y1)
         for y in range(max(int(t.start_year), y0), end + 1):
-            rows.append((t.researcher_id, y, t.tie_type, t.funder_key))
-    return pd.DataFrame(rows, columns=["researcher_id", "year", "tie_type", "funder_key"]).drop_duplicates()
+            rows.append((t.researcher_id, y, t.tie_type, t.funder_key, c or "high"))
+    return pd.DataFrame(rows, columns=["researcher_id", "year", "tie_type", "funder_key", "confidence"]
+                        ).drop_duplicates()
 
 
 def tie_panel(ties: pd.DataFrame, years: tuple[int, int]) -> pd.DataFrame:
-    """Researcher-year flags: ``tie_stated`` (a stated tie active that
-    year) and ``tie_any`` (a tie of any type active)."""
+    """Researcher-year flags: ``tie_stated`` (a high-confidence stated tie
+    active that year), ``tie_any`` (a high-confidence tie of any type) and
+    ``tie_any_incl_low`` (any tie, low confidence included)."""
     act = active_years(ties, years)
+    cols = ["researcher_id", "year", "tie_stated", "tie_any", "tie_any_incl_low"]
     if not len(act):
-        return pd.DataFrame(columns=["researcher_id", "year", "tie_stated", "tie_any"])
+        return pd.DataFrame(columns=cols)
+    act = act.assign(_hi=act.confidence == "high", _st=(act.confidence == "high") & (act.tie_type == "stated"))
     g = act.groupby(["researcher_id", "year"])
-    return pd.DataFrame({"tie_stated": g.tie_type.apply(lambda s: (s == "stated").any()),
-                         "tie_any": g.size() > 0}).reset_index()
+    out = pd.DataFrame({"tie_stated": g._st.any(), "tie_any": g._hi.any(), "tie_any_incl_low": g.size() > 0})
+    return out.reset_index()[cols]
 
 
 def tie_covariates(ties: pd.DataFrame, years: tuple[int, int], pre: tuple[int, int]) -> pd.DataFrame:
-    """Per researcher: a tie of each type active in the pre-period, any
-    tie in the pre-period, and the first year with a stated / any tie."""
-    act = active_years(ties, years)
-    cols = ["researcher_id", *[f"tie_{t}_pre" for t in TIE_TYPES], "tie_any_pre", "first_tie_year_stated",
-            "first_tie_year_any"]
-    if not len(act):
+    """Per researcher: a high-confidence tie of each type active in the
+    pre-period, any such tie in the pre-period, any tie including low
+    confidence, and the first year with a stated / any high-confidence tie."""
+    act_all = active_years(ties, years)
+    cols = ["researcher_id", *[f"tie_{t}_pre" for t in TIE_TYPES], "tie_any_pre", "tie_any_pre_incl_low",
+            "first_tie_year_stated", "first_tie_year_any"]
+    if not len(act_all):
         return pd.DataFrame(columns=cols)
+    pre_all = act_all[(act_all.year >= pre[0]) & (act_all.year <= pre[1])]
+    act = act_all[act_all.confidence == "high"]
     in_pre = act[(act.year >= pre[0]) & (act.year <= pre[1])]
-    out = pd.DataFrame(index=pd.Index(sorted(act.researcher_id.unique()), name="researcher_id"))
+    out = pd.DataFrame(index=pd.Index(sorted(act_all.researcher_id.unique()), name="researcher_id"))
     for t in TIE_TYPES:
         out[f"tie_{t}_pre"] = out.index.isin(in_pre.researcher_id[in_pre.tie_type == t])
     out["tie_any_pre"] = out.index.isin(in_pre.researcher_id)
+    out["tie_any_pre_incl_low"] = out.index.isin(pre_all.researcher_id)
     out["first_tie_year_stated"] = act[act.tie_type == "stated"].groupby("researcher_id").year.min()
     out["first_tie_year_any"] = act.groupby("researcher_id").year.min()
     for c in ("first_tie_year_stated", "first_tie_year_any"):
@@ -333,15 +367,17 @@ def tie_covariates(ties: pd.DataFrame, years: tuple[int, int], pre: tuple[int, i
 
 def pubs_with_ties(pubs: pd.DataFrame, authorships: pd.DataFrame, ties: pd.DataFrame,
                    years: tuple[int, int]) -> pd.DataFrame:
-    """Paper flags: ``tied_stated`` / ``tied_any`` when at least one author
-    had an active tie of that kind in the paper's year."""
+    """Paper flags: ``tied_stated`` / ``tied_any`` / ``tied_any_incl_low``
+    when at least one author had an active tie of that kind in the paper's
+    year."""
     tp = tie_panel(ties, years)
     a = authorships[["pub_id", "researcher_id"]].merge(pubs[["pub_id", "year"]], on="pub_id")
     a = a.merge(tp, on=["researcher_id", "year"], how="left")
-    g = a.groupby("pub_id")[["tie_stated", "tie_any"]].agg(lambda s: s.fillna(False).astype(bool).any())
-    out = pubs.drop(columns=[c for c in ("tied_stated", "tied_any") if c in pubs]).merge(
-        g.rename(columns={"tie_stated": "tied_stated", "tie_any": "tied_any"}), left_on="pub_id",
-        right_index=True, how="left")
-    for c in ("tied_stated", "tied_any"):
+    src = ["tie_stated", "tie_any", "tie_any_incl_low"]
+    new = {c: c.replace("tie_", "tied_", 1) for c in src}
+    g = a.groupby("pub_id")[src].agg(lambda s: s.fillna(False).astype(bool).any())
+    out = pubs.drop(columns=[c for c in new.values() if c in pubs]).merge(
+        g.rename(columns=new), left_on="pub_id", right_index=True, how="left")
+    for c in new.values():
         out[c] = out[c].fillna(False).astype(bool)
     return out

@@ -608,8 +608,9 @@ def panel() -> None:
               help="CSV of identity corrections (researcher_id, action = merge / exclude / flag, target, "
                    "reason): fold split IDs, drop conflated ones, flag e.g. trigger-event authors.")
 @click.option("--ties", "ties_path", type=click.Path(exists=True, dir_okay=False), default=None,
-              help="Checked funding ties (`greylit ties`): adds tie_stated / tie_any per researcher-year, "
-                   "tie_*_pre and first_tie_year_* per researcher, tied_stated / tied_any per paper.")
+              help="Checked funding ties (`greylit ties`): adds tie_stated / tie_any (high confidence) and "
+                   "tie_any_incl_low per researcher-year, tie_*_pre and first_tie_year_* per researcher, "
+                   "tied_stated / tied_any / tied_any_incl_low per paper.")
 @click.option("--allow-unchecked", is_flag=True,
               help="Use funding ties that have not passed the check (exploratory builds only; recorded in the meta).")
 @click.option("--stance", "stance_path", type=click.Path(exists=True, dir_okay=False), default=None,
@@ -695,10 +696,10 @@ def panel_build(histories, arms_paths, treated_path, keep_arms, years, pre, max_
             m = identity[identity.action == "merge"]
             ties = ties.assign(researcher_id=ties.researcher_id.replace(dict(zip(m.researcher_id, m.target))))
         pnl = pnl.merge(tie_panel(ties, tuple(years)), on=["researcher_id", "year"], how="left")
-        for c in ("tie_stated", "tie_any"):
+        for c in ("tie_stated", "tie_any", "tie_any_incl_low"):
             pnl[c] = pnl[c].fillna(False).astype(bool)
         res = res.merge(tie_covariates(ties, tuple(years), tuple(pre)), on="researcher_id", how="left")
-        for c in [f"tie_{t}_pre" for t in TIE_TYPES] + ["tie_any_pre"]:
+        for c in [f"tie_{t}_pre" for t in TIE_TYPES] + ["tie_any_pre", "tie_any_pre_incl_low"]:
             res[c] = res[c].fillna(False).astype(bool)
         pubs = pubs_with_ties(pubs, auth, ties, tuple(years))
     if profiles_paths or orgs_paths:

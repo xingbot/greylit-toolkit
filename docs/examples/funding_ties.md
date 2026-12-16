@@ -25,11 +25,12 @@ greylit panel build ... --ties ties.xlsx                           # refuses unl
 | `via` | The lab, organisation or programme the tie runs through (institutional and network ties). |
 | `role` | The researcher's role there (student, staff scientist, president, fellow, …). |
 | `start_year`, `end_year` | Years the tie was active. Blank `end_year` = still active. Blank `start_year` = undatable: not allowed on a confirmed row. |
+| `confidence` | `high` (or blank) or `low`. Use `low` when the evidence supports the connection only in part, e.g. a later role is documented but nothing shows a tie in the earlier years. Main measures use high-confidence ties; `tie_any_incl_low` adds the low ones. |
 | `evidence` | A quotation or a one-line summary of what shows the tie. |
 | `source_type` | `paper`, `web`, `cv`, `linkedin`, `interview`, `grants_db`, `other`. |
 | `source` | DOI, URL, or interview ID. |
 | `pub_id` | Papers the tie was read from (seeded rows). |
-| `proposed_by` | How the row arose: `auto: initials after funder`, `auto: subject of statement`, `auto: funder named, no author identified`, or a person. |
+| `proposed_by` | How the row arose: `auto: initials after funder`, `auto: subject of statement`, `auto: funder named, no author identified`, or a person. Rows of the last kind are seeded as `institutional` with no researcher; `notes` lists the study researchers on the paper. |
 | `coder` | Initials of the person who verified the row against its source. |
 | `checked_by` | Initials of a **different** person who checked it. |
 | `check` | `confirmed`, `rejected` or `revise`. |
@@ -52,14 +53,16 @@ one.
 ## Rules
 
 1. Date every tie from evidence, not inference from a later role. A 2023 job
-   does not make a 2020 paper tied.
+   does not make a 2020 paper tied; record such a connection, if at all, with
+   `confidence` = `low`, which keeps it out of the main measures.
 2. One row per researcher, funder, tie type and continuous span. A new role or
    a gap starts a new row.
 3. Seeded `stated` rows: check that the sentence ties *this* researcher to *this*
    funder (statements listing many funders and initials are where the seeder
    errs). Reject, don't edit, a wrong assignment; add a new row if the right
    person is someone else.
-4. Rows with no researcher (`funder named, no author identified`): assign them
-   (as `stated` if the statement names the grant to a group the researcher
-   was in that year, otherwise `institutional`), or reject.
+4. Rows with no researcher (`funder named, no author identified`, seeded as
+   `institutional`): assign them to each study researcher who was in the
+   funded department, lab or centre that year (one row each; copy the row and
+   leave `tie_id` blank), or reject.
 5. Coder and checker must differ. `revise` sends a row back to its coder.

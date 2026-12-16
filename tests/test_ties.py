@@ -50,6 +50,8 @@ def test_seed_assigns_authors_by_subject_and_parenthesis():
     assert alley.pub_id == "p1; p5" and alley.proposed_by == "auto: subject of statement"
     loose = s[s.researcher_id == ""]
     assert list(loose.pub_id) == ["p4"] and "assign or reject" in loose.iloc[0].proposed_by
+    assert loose.iloc[0].tie_type == "institutional" and "Kevin M. Esvelt (esvelt)" in loose.iloc[0].notes
+    assert set(s[s.researcher_id != ""].tie_type) == {"stated"}
     assert list(s.tie_id) == [f"T{i:04d}" for i in range(1, len(s) + 1)]
     assert set(COLUMNS) <= set(s.columns)
     # restricted to study researchers
@@ -168,3 +170,26 @@ def test_seed_accents_and_acknowledges():
                  authors=authors)]
     got = {(r.researcher_id, r.funder) for r in seed_from_records(recs).itertuples()}
     assert got == {("jho", "fli"), ("soh", "fli"), ("esb", "coefficient_giving")}
+
+
+def test_low_confidence(tmp_path):
+    t = read_ties(_ties(tmp_path, [
+        ROW,                                                                         # a: stated, high
+        {**ROW, "tie_id": "T2", "researcher_id": "b", "tie_type": "institutional", "confidence": "Low",
+         "start_year": 2018, "end_year": 2021},
+        {**ROW, "tie_id": "T3", "researcher_id": "c", "tie_type": "stated", "confidence": "low",
+         "start_year": 2020, "end_year": 2020}]))
+    assert list(t.confidence) == ["high", "low", "low"]                              # blank = high
+    assert check_ties(t)["low_confidence"] == 2
+    with pytest.raises(ValueError, match="confidence"):
+        read_ties(_ties(tmp_path, [{**ROW, "confidence": "maybe"}]))
+    tp = tie_panel(t, (2016, 2024)).set_index(["researcher_id", "year"])
+    assert tp.loc[("a", 2019), "tie_any"] and tp.loc[("a", 2019), "tie_any_incl_low"]
+    assert not tp.loc[("b", 2019), "tie_any"] and tp.loc[("b", 2019), "tie_any_incl_low"]
+    assert not tp.loc[("c", 2020), "tie_stated"]                                     # low stated: not strict
+    cov = tie_covariates(t, (2016, 2024), (2016, 2021)).set_index("researcher_id")
+    assert not cov.loc["b", "tie_any_pre"] and cov.loc["b", "tie_any_pre_incl_low"]
+    assert not cov.loc["c", "tie_stated_pre"] and pd.isna(cov.loc["c", "first_tie_year_any"])
+    pubs = pd.DataFrame({"pub_id": ["x"], "year": [2019]})
+    p = pubs_with_ties(pubs, pd.DataFrame({"pub_id": ["x"], "researcher_id": ["b"]}), t, (2016, 2024))
+    assert not p.tied_any.iloc[0] and p.tied_any_incl_low.iloc[0]
