@@ -966,3 +966,137 @@ def ties_check(ties_path) -> None:
     if report["funders_not_in_registry"]:
         click.echo(f"  note: funders not in the registry (kept as typed): {report['funders_not_in_registry']}",
                    err=True)
+
+
+@main.group()
+def identity() -> None:
+    """Audit Dimensions researcher IDs (split / conflated) and maintain the
+    identity-corrections file used by `panel build --identity`. Order:
+    audit -> [review proposals] -> accept -> panel build --identity."""
+
+
+def _arms_table(arms_paths, treated_path):
+    import pandas as pd
+
+    arms = [pd.read_csv(p, dtype={"id": str})[["id", "arm"]] for p in arms_paths]
+    if treated_path:
+        t = pd.read_csv(treated_path, dtype=str)
+        ids = {x for v in t["dimensions"].dropna() for x in str(v).split("; ")}
+        arms.append(pd.DataFrame({"id": sorted(ids), "arm": "treated"}))
+    if not arms:
+        raise click.UsageError("give --arms and/or --treated")
+    return pd.concat(arms).drop_duplicates("id", keep="last")
+
+
+@identity.command("audit")
+@click.argument("histories", nargs=-1, required=True, type=click.Path(exists=True, dir_okay=False))
+@click.option("--arms", "arms_paths", multiple=True, type=click.Path(exists=True, dir_okay=False),
+              help="CSV(s) of study researchers (`id`, `arm`), as for panel build. Repeatable.")
+@click.option("--treated", "treated_path", type=click.Path(exists=True, dir_okay=False), default=None,
+              help="CSV of treated IDs (`dimensions` column), as for panel build.")
+@click.option("--keep-arms", default="treated,control,coauthor", show_default=True,
+              help="Arms to audit, e.g. `control,coauthor` to audit only those.")
+@click.option("--identity", "identity_path", type=click.Path(exists=True, dir_okay=False), default=None,
+              help="Existing identity file: IDs already in it are not proposed again.")
+@click.option("--researchers", "researchers_path", type=click.Path(exists=True, dir_okay=False), default=None,
+              help="panel/researchers.csv: its n_pubs_pre picks merge targets and is compared with OpenAlex. "
+                   "Without it the audit's own count of small-team pre-period papers is used.")
+@click.option("--openalex", type=click.Choice(["none", "flagged", "all"]), default="flagged", show_default=True,
+              help="OpenAlex check by ORCID: for IDs already flagged by another signal, for every ID "
+                   "with an ORCID (slow for controls: ~8 per second), or not at all.")
+@click.option("--cache", "cache_dir", type=click.Path(file_okay=False), default=None,
+              help="OpenAlex response cache (default: OUT/.cache/openalex).")
+@click.option("--mailto", default=None, help="Email for OpenAlex's polite pool (not sent unless given).")
+@click.option("--include-weak", is_flag=True,
+              help="Also propose exclusions resting on one soft signal (a name clash, or a fragmented "
+                   "coauthor network, unconfirmed by OpenAlex). Many are false alarms.")
+@click.option("--pre", type=int, nargs=2, default=(2016, 2021), show_default=True)
+@click.option("--max-team", type=int, default=50, show_default=True)
+@click.option("--out", "out_dir", required=True, type=click.Path(file_okay=False))
+def identity_audit(histories, arms_paths, treated_path, keep_arms, identity_path, researchers_path, openalex,
+                   include_weak, cache_dir, mailto, pre, max_team, out_dir) -> None:
+    """Propose identity corrections: `merge` for IDs that look like one
+    person split, `exclude` for IDs that look like several people. Writes
+    OUT/diagnostics.csv (every audited ID), OUT/proposals.xlsx (to review)
+    and OUT/audit_meta.json."""
+    import datetime
+    import json
+
+    import pandas as pd
+
+    from greylit.identity.audit import (
+        _openalex_fetch,
+        collect,
+        diagnostics,
+        openalex_counts,
+        propose,
+    )
+    from greylit.panel import read_identity, read_records
+
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    arms = _arms_table(arms_paths, treated_path)
+    arms = arms[arms.arm.isin(keep_arms.split(","))]
+    ids = set(arms.id)
+    click.echo(f"auditing {len(ids)} researchers ...", err=True)
+    info = collect(read_records(histories), ids, pre=tuple(pre), max_team=max_team)
+    diag = diagnostics(info)
+    diag.insert(1, "arm", diag.researcher_id.map(dict(zip(arms.id, arms.arm))))
+    n_pubs = None
+    if researchers_path:
+        r = pd.read_csv(researchers_path, dtype={"researcher_id": str})
+        n_pubs = dict(zip(r.researcher_id, r.n_pubs_pre.fillna(0).astype(int)))
+    skip = set(read_identity(identity_path).researcher_id) if identity_path else set()
+    arm_of = dict(zip(arms.id, arms.arm))
+    oa = None
+    if openalex != "none":
+        if openalex == "flagged":  # anything with a conflation signal, weak ones included
+            pre_flag = propose(info, diag, arms=arm_of, n_pubs=n_pubs, skip=skip, include_weak=True)
+            check = set(pre_flag[pre_flag.action == "exclude"].researcher_id)
+        else:
+            check = set(diag.researcher_id)
+        orcids = [str(o).split(";")[0] for rid, o in zip(diag.researcher_id, diag.orcids) if rid in check and o]
+        click.echo(f"OpenAlex check for {len(orcids)} ORCIDs ...", err=True)
+        oa = openalex_counts(orcids, pre=tuple(pre), cache_dir=cache_dir or out / ".cache" / "openalex",
+                             fetch=_openalex_fetch(mailto))
+        c = diag.orcids.str.split(";").str[0].map(lambda o: oa.get(o, {}) if o else {})
+        diag["oa_name"] = c.map(lambda x: x.get("oa_name"))
+        diag["oa_pre"] = c.map(lambda x: x.get("oa_pre"))
+    props = propose(info, diag, arms=arm_of, n_pubs=n_pubs, oa=oa, skip=skip, include_weak=include_weak)
+    diag.to_csv(out / "diagnostics.csv", index=False)
+    props.to_excel(out / "proposals.xlsx", index=False)
+    meta = {"histories": list(histories), "audited": len(info), "arms": arms.arm.value_counts().to_dict(),
+            "pre": list(pre), "openalex": openalex, "skipped_existing": len(skip & set(diag.researcher_id)),
+            "proposals": props.groupby(["action", "strength"]).size().rename("n").reset_index()
+            .to_dict("records") if len(props) else [],
+            "run_at_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")}
+    (out / "audit_meta.json").write_text(json.dumps(meta, indent=2, default=str), encoding="utf-8")
+    missing = len(ids) - len(info)
+    click.echo(f"{len(info)} researchers audited ({missing} with no records in these histories); "
+               f"{len(props)} proposals -> {out / 'proposals.xlsx'}")
+    if len(props):
+        click.echo(props.groupby(["arm", "action", "strength"]).size().to_string())
+
+
+@identity.command("accept")
+@click.argument("proposals_path", type=click.Path(exists=True, dir_okay=False))
+@click.option("--identity", "identity_path", required=True, type=click.Path(dir_okay=False),
+              help="Identity file to add accepted rows to (created if missing).")
+def identity_accept(proposals_path, identity_path) -> None:
+    """Add proposals marked `accept` (with a reviewer) to the identity file.
+    Rows already in it are not added twice; blank decisions stay pending."""
+    import pandas as pd
+
+    from greylit.identity.audit import accept
+    from greylit.panel import read_identity
+
+    props = (pd.read_excel(proposals_path, dtype=str) if str(proposals_path).endswith(".xlsx")
+             else pd.read_csv(proposals_path, dtype=str))
+    cur = pd.read_csv(identity_path, dtype=str) if Path(identity_path).exists() else None
+    new, rep = accept(props, cur)
+    tmp = Path(identity_path).with_suffix(".tmp.csv")
+    new.to_csv(tmp, index=False)
+    read_identity(tmp)  # validate before replacing
+    tmp.replace(identity_path)
+    click.echo(f"{rep['added']} rows added to {identity_path} ({rep['already_present']} already there); "
+               f"{rep['rejected']} rejected, {rep['pending']} still pending.")
